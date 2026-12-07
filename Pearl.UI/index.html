@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pearl</title>
+  </head>
+  <body>
+    <!-- Main Catalog View -->
+    <div id="app-shell">
+      <header class="navbar">
+        <div class="brand">
+          <span class="pearl-dot"></span>
+          <h1>PEARL</h1>
+        </div>
+
+        <nav class="nav-tabs" id="category-tabs">
+          <button class="tab active" data-category="all">Discover</button>
+          <button class="tab" data-category="movie">Movies</button>
+          <button class="tab" data-category="tv">TV Shows</button>
+          <button class="tab" data-category="anime">Anime</button>
+          <button class="tab" data-category="sports">Sports</button>
+        </nav>
+
+        <div class="search-box">
+          <button id="btn-sources" class="tab" style="border: 1px solid var(--border);">⚙ Sources</button>
+          <button id="btn-test-stream" class="tab" style="border: 1px solid var(--accent); color: var(--accent);">▶ Test Player</button>
+          <input type="text" id="search-input" placeholder="Search titles..." autocomplete="off" />
+        </div>
+      </header>
+
+      <main id="catalog-view">
+        <!-- Hero Banner -->
+        <section class="hero" id="hero-banner"></section>
+
+        <!-- Dynamic Carousels Container -->
+        <div id="carousels-container"></div>
+      </main>
+    </div>
+
+    <!-- Glassmorphism Detail & Stream Modal -->
+    <dialog id="detail-modal" class="glass-modal">
+      <div class="modal-content" id="modal-body"></div>
+    </dialog>
+
+    <!-- Optional Chromium IFrame Player -->
+    <iframe
+      id="embed-iframe"
+      class="hidden"
+      allow="autoplay; fullscreen; picture-in-picture"
+      referrerpolicy="origin"
+      style="position: fixed; inset: 0; width: 100%; height: 100%; border: none; background: #000; z-index: 10; display: none;"
+    ></iframe>
+
+    <!-- Transparent Auto-Hiding Video Player HUD -->
+    <div id="player-overlay" class="player-overlay hidden">
+      <div class="hud-top">
+        <button id="btn-back" class="hud-btn">← Back to Browse</button>
+        <div class="hud-title-group">
+          <h2 id="hud-title">Title</h2>
+          <span id="hud-stream-stats" class="stats-pill">Connecting to peers...</span>
+        </div>
+      </div>
+
+      <div class="hud-bottom">
+        <div class="timeline-container" id="timeline">
+          <div class="timeline-buffer" id="timeline-buffer"></div>
+          <div class="timeline-progress" id="timeline-progress"></div>
+        </div>
+
+        <div class="controls-row">
+          <div class="controls-left">
+            <button id="btn-play-pause" class="hud-btn primary">❚❚</button>
+            <div class="volume-group">
+              <button id="btn-mute" class="hud-btn" title="Mute (M)">🔊</button>
+              <input id="volume-slider" type="range" min="0" max="100" value="100" aria-label="Volume" />
+            </div>
+            <span id="time-display">00:00 / 00:00</span>
+          </div>
+          <div class="controls-right" style="display: flex; gap: 10px; align-items: center;">
+            <select id="audio-track-select" class="hud-select" title="Audio Track">
+              <option value="-1">Audio: Default</option>
+            </select>
+            <select id="sub-track-select" class="hud-select" title="Subtitle Track">
+              <option value="-1">Subtitles: Off</option>
+            </select>
+            <button id="btn-player-mode" class="hud-btn" title="Switch between Native LibVLC and IFrame Mode">
+              Mode: Native
+            </button>
+            <button id="btn-fullscreen" class="hud-btn" title="Toggle Fullscreen (F)">⛶</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

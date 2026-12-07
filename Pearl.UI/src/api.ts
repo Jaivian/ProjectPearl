@@ -1,0 +1,393 @@
+import { catalogData, type MediaCategory, type MediaItem } from './data';
+
+const TMDB_API_KEY = '63f16b494b9c234af1a87fa7c0e488ac';
+const TMDB_BASE = ['https:/', 'api.themoviedb.org', '3'].join('/');
+const TMDB_IMG = ['https:/', 'image.tmdb.org', 't', 'p'].join('/');
+const ANILIST_URL = ['https:/', 'graphql.anilist.co'].join('/');
+const SPORTS_BASE = 'https://' + ['thesportsdb.com', 'api', 'v1', 'json', '123'].join('/');
+
+const pendingRequests = new Map<string, { resolve: (text: string) => void; reject: (err: Error) => void }>();
+
+(window as any).chrome?.webview?.addEventListener('message', (event: any) => {
+  const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+  if (data.type === 'FETCH_RESULT' && pendingRequests.has(data.requestId)) {
+    const req = pendingRequests.get(data.requestId)!;
+    pendingRequests.delete(data.requestId);
+    if (data.ok) {
+      req.resolve(data.body);
+    } else {
+      req.reject(new Error(data.error || 'Native fetch failed'));
+    }
+  }
+});
+
+export async function nativeFetchJson(url: string): Promise<any> {
+  const webview = (window as any).chrome?.webview;
+  if (!webview) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+
+  const requestId = crypto.randomUUID();
+  const rawText = await new Promise<string>((resolve, reject) => {
+    pendingRequests.set(requestId, { resolve, reject });
+    webview.postMessage(JSON.stringify({ action: 'FETCH_URL', requestId, url }));
+  });
+
+  return JSON.parse(rawText);
+}
+
+export async function fetchTrendingMovies(): Promise<MediaItem[]> {
+  if (!TMDB_API_KEY.trim()) return catalogData.filter((i) => i.category === 'movie');
+
+  try {
+    const data = await nativeFetchJson(`${TMDB_BASE}/trending/movie/week?api_key=${TMDB_API_KEY.trim()}`);
+    return (data.results || []).slice(0, 15).map((m: any) => ({
+      id: `tmdb-movie-${m.id}`,
+      title: m.title,
+      category: 'movie' as MediaCategory,
+      year: m.release_date ? Number(m.release_date.slice(0, 4)) : 2026,
+      rating: m.vote_average ? m.vote_average.toFixed(1) : 'N/A',
+      backdrop: m.backdrop_path ? `${TMDB_IMG}/w1280${m.backdrop_path}` : '',
+      poster: m.poster_path ? `${TMDB_IMG}/w500${m.poster_path}` : '',
+      overview: m.overview || 'No description available.',
+      streams: []
+    }));
+  } catch (err) {
+    console.error('TMDB Movies failed:', err);
+    return catalogData.filter((i) => i.category === 'movie');
+  }
+}
+
+export async function fetchTrendingTV(): Promise<MediaItem[]> {
+  if (!TMDB_API_KEY.trim()) return catalogData.filter((i) => i.category === 'tv');
+
+  try {
+    const data = await nativeFetchJson(`${TMDB_BASE}/trending/tv/week?api_key=${TMDB_API_KEY.trim()}`);
+    return (data.results || []).slice(0, 15).map((t: any) => ({
+      id: `tmdb-tv-${t.id}`,
+      title: t.name,
+      category: 'tv' as MediaCategory,
+      year: t.first_air_date ? Number(t.first_air_date.slice(0, 4)) : 2026,
+      rating: t.vote_average ? t.vote_average.toFixed(1) : 'N/A',
+      backdrop: t.backdrop_path ? `${TMDB_IMG}/w1280${t.backdrop_path}` : '',
+      poster: t.poster_path ? `${TMDB_IMG}/w500${t.poster_path}` : '',
+      overview: t.overview || 'No description available.',
+      streams: []
+    }));
+  } catch (err) {
+    console.error('TMDB TV failed:', err);
+    return catalogData.filter((i) => i.category === 'tv');
+  }
+}
+
+export async function fetchSportsEvents(): Promise<MediaItem[]> {
+  try {
+    // Fetches recent/upcoming events across major leagues (e.g. NBA 4387, NFL 4391, F1 4370, EPL 4328)
+    const leagues = ['4387', '4391', '4370', '4328'];
+    const responses = await Promise.all(
+      leagues.map((id) => nativeFetchJson(`${SPORTS_BASE}/eventspastleague.php?id=${id}`))
+    );
+
+    const events = responses.flatMap((r) => (r.events || []).slice(0, 4));
+    if (events.length === 0) return catalogData.filter((i) => i.category === 'sports');
+
+    return events.map((ev: any) => ({
+      id: `sports-${ev.idEvent}`,
+      title: ev.strEvent || 'Sports Event',
+      category: 'sports' as MediaCategory,
+      year: ev.dateEvent ? Number(ev.dateEvent.slice(0, 4)) : 2026,
+      rating: ev.strLeague || 'SPORTS',
+      backdrop: ev.strThumb || ev.strBanner || 'https://unsplash.com',
+      poster: ev.strThumb || ev.strSquare || 'https://unsplash.com',
+      overview: ev.strDescriptionEN || `${ev.strLeague} • ${ev.dateEvent || ''} ${ev.strVenue ? `at ${ev.strVenue}` : ''}`,
+      streams: []
+    }));
+  } catch (err) {
+    console.error('Sports fetch failed:', err);
+    return catalogData.filter((i) => i.category === 'sports');
+  }
+}
+
+export async function fetchTrendingAnime(): Promise<MediaItem[]> {
+  const query = `
+    query {
+      Page(page: 1, perPage: 15) {
+        media(type: ANIME, sort: TRENDING_DESC) {
+          id
+          title { english romaji }
+          seasonYear
+          averageScore
+          bannerImage
+          coverImage { extraLarge }
+          description(asHtml: false)
+        }
+      }
+    }
+  `;
+
+  try {
+    const res = await fetch(ANILIST_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query })
+    });
+    const json = await res.json();
+    const list = json?.data?.Page?.media || [];
+
+    return list.map((a: any) => ({
+      id: `anilist-${a.id}`,
+      title: a.title.english || a.title.romaji,
+      category: 'anime' as MediaCategory,
+      year: a.seasonYear || 2026,
+      rating: a.averageScore ? (a.averageScore / 10).toFixed(1) : 'N/A',
+      backdrop: a.bannerImage || a.coverImage.extraLarge,
+      poster: a.coverImage.extraLarge,
+      overview: (a.description || '').replace(/<[^>]*>?/gm, ''),
+      streams: []
+    }));
+  } catch {
+    return catalogData.filter((i) => i.category === 'anime');
+  }
+}
+
+export async function fetchImdbId(item: MediaItem): Promise<string | null> {
+  if (!TMDB_API_KEY.trim()) return null;
+
+  if (item.id.startsWith('tmdb-movie-')) {
+    const id = item.id.replace('tmdb-movie-', '');
+    const data = await nativeFetchJson(`${TMDB_BASE}/movie/${id}/external_ids?api_key=${TMDB_API_KEY.trim()}`);
+    return data.imdb_id || null;
+  }
+
+  if (item.id.startsWith('tmdb-tv-')) {
+    const id = item.id.replace('tmdb-tv-', '');
+    const data = await nativeFetchJson(`${TMDB_BASE}/tv/${id}/external_ids?api_key=${TMDB_API_KEY.trim()}`);
+    return data.imdb_id || null;
+  }
+
+  return null;
+}
+
+
+export async function searchAllCatalog(query: string): Promise<MediaItem[]> {
+  if (!query.trim()) return [];
+  const results: MediaItem[] = [];
+
+  const animeQuery = `
+    query ($search: String) {
+      Page(page: 1, perPage: 10) {
+        media(type: ANIME, search: $search) {
+          id
+          title { english romaji }
+          seasonYear
+          averageScore
+          bannerImage
+          coverImage { extraLarge }
+          description(asHtml: false)
+        }
+      }
+    }
+  `;
+
+  try {
+    const aniRes = await fetch(ANILIST_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: animeQuery, variables: { search: query } })
+    });
+    const aniJson = await aniRes.json();
+    const aniItems = aniJson?.data?.Page?.media || [];
+
+    for (const a of aniItems) {
+      results.push({
+        id: `anilist-${a.id}`,
+        title: a.title.english || a.title.romaji,
+        category: 'anime',
+        year: a.seasonYear || 2026,
+        rating: a.averageScore ? (a.averageScore / 10).toFixed(1) : 'N/A',
+        backdrop: a.bannerImage || a.coverImage.extraLarge,
+        poster: a.coverImage.extraLarge,
+        overview: (a.description || '').replace(/<[^>]*>?/gm, ''),
+        streams: []
+      });
+    }
+  } catch { /* ignore */ }
+
+  if (TMDB_API_KEY.trim()) {
+    try {
+      const tmdbJson = await nativeFetchJson(`${TMDB_BASE}/search/multi?api_key=${TMDB_API_KEY.trim()}&query=${encodeURIComponent(query)}`);
+      for (const m of (tmdbJson.results || []).slice(0, 12)) {
+        if (m.media_type !== 'movie' && m.media_type !== 'tv') continue;
+        results.push({
+          id: `tmdb-${m.media_type}-${m.id}`,
+          title: m.title || m.name,
+          category: m.media_type,
+          year: Number((m.release_date || m.first_air_date || '2026').slice(0, 4)),
+          rating: m.vote_average ? m.vote_average.toFixed(1) : 'N/A',
+          backdrop: m.backdrop_path ? `${TMDB_IMG}/w1280${m.backdrop_path}` : '',
+          poster: m.poster_path ? `${TMDB_IMG}/w500${m.poster_path}` : '',
+          overview: m.overview || '',
+          streams: []
+        });
+      }
+    } catch { /* ignore */ }
+  }
+
+  return results;
+}
+
+// ---------------------------------------------------------------------------
+// Append this block to the bottom of src/api.ts.
+// It uses TMDB_API_KEY, TMDB_BASE, TMDB_IMG, ANILIST_URL, nativeFetchJson and
+// MediaItem, which already exist in that file.
+// ---------------------------------------------------------------------------
+
+export interface EpisodeInfo {
+  season: number;
+  episode: number;
+  title: string;
+  overview: string;
+  thumbnail: string; // '' when the source has no still/thumbnail
+}
+
+export interface SeasonInfo {
+  number: number;
+  name: string;
+  episodeCount: number;
+}
+
+const seasonsCache = new Map<string, SeasonInfo[]>();
+const episodesCache = new Map<string, EpisodeInfo[]>();
+
+function numberedEpisodes(season: number, count: number): EpisodeInfo[] {
+  return Array.from({ length: count }, (_, i) => ({
+    season,
+    episode: i + 1,
+    title: `Episode ${i + 1}`,
+    overview: '',
+    thumbnail: ''
+  }));
+}
+
+/** Season list for a tmdb-tv-* item (season 0 / "Specials" is excluded). */
+export async function fetchTvSeasons(item: MediaItem): Promise<SeasonInfo[]> {
+  const fallback: SeasonInfo[] = [{ number: 1, name: 'Season 1', episodeCount: 0 }];
+  const m = item.id.match(/^tmdb-tv-(\d+)$/);
+  if (!m || !TMDB_API_KEY.trim()) return fallback;
+
+  const cached = seasonsCache.get(item.id);
+  if (cached) return cached;
+
+  try {
+    const data = await nativeFetchJson(`${TMDB_BASE}/tv/${m[1]}?api_key=${TMDB_API_KEY.trim()}`);
+    const seasons: SeasonInfo[] = (data.seasons || [])
+      .filter((s: any) => s.season_number >= 1)
+      .map((s: any) => ({
+        number: s.season_number,
+        name: s.name || `Season ${s.season_number}`,
+        episodeCount: s.episode_count || 0
+      }));
+
+    const result = seasons.length > 0 ? seasons : fallback;
+    seasonsCache.set(item.id, result);
+    return result;
+  } catch (err) {
+    console.error('TMDB seasons failed:', err);
+    return fallback;
+  }
+}
+
+async function fetchAnimeEpisodes(item: MediaItem): Promise<EpisodeInfo[]> {
+  const anilistId = Number(item.id.replace(/^anilist-/, ''));
+  if (!Number.isFinite(anilistId)) return numberedEpisodes(1, 12);
+
+  const query = `
+    query ($id: Int) {
+      Media(id: $id, type: ANIME) {
+        episodes
+        nextAiringEpisode { episode }
+        streamingEpisodes { title thumbnail }
+      }
+    }
+  `;
+
+  try {
+    const res = await fetch(ANILIST_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, variables: { id: anilistId } })
+    });
+    const media = (await res.json())?.data?.Media;
+    if (!media) return numberedEpisodes(1, 12);
+
+    // streamingEpisodes titles look like "Episode 5 - Some Title"; numbering is parsed from the title.
+    const byNumber = new Map<number, { title: string; thumbnail: string }>();
+    for (const se of media.streamingEpisodes || []) {
+      const m = String(se.title || '').match(/^\s*(?:Episode|Ep\.?)\s*(\d+)\s*[-:\u2013]?\s*(.*)$/i);
+      if (!m) continue;
+      const n = Number(m[1]);
+      if (!byNumber.has(n)) byNumber.set(n, { title: m[2].trim(), thumbnail: se.thumbnail || '' });
+    }
+
+    // Episode count: finished shows -> episodes; airing shows -> last aired; else best guess.
+    let count: number = media.episodes || 0;
+    if (!count && media.nextAiringEpisode?.episode) count = media.nextAiringEpisode.episode - 1;
+    if (!count && byNumber.size > 0) count = Math.max(...byNumber.keys());
+    if (count <= 0) count = 12;
+
+    return Array.from({ length: count }, (_, i) => {
+      const n = i + 1;
+      const info = byNumber.get(n);
+      return {
+        season: 1,
+        episode: n,
+        title: info?.title ? `Episode ${n} - ${info.title}` : `Episode ${n}`,
+        overview: '', // AniList has no per-episode descriptions
+        thumbnail: info?.thumbnail || ''
+      };
+    });
+  } catch (err) {
+    console.error('AniList episodes failed:', err);
+    return numberedEpisodes(1, 12);
+  }
+}
+
+/**
+ * Episode list for one season. tmdb-tv-* uses /tv/{id}/season/{n}; anilist-* ignores `season`
+ * (AniList entries are single seasons). Returns numbered fallback cards when a request fails.
+ */
+export async function fetchSeasonEpisodes(item: MediaItem, season = 1): Promise<EpisodeInfo[]> {
+  const key = `${item.id}:${season}`;
+  const cached = episodesCache.get(key);
+  if (cached) return cached;
+
+  let episodes: EpisodeInfo[];
+
+  if (item.id.startsWith('anilist-')) {
+    episodes = await fetchAnimeEpisodes(item);
+  } else {
+    const m = item.id.match(/^tmdb-tv-(\d+)$/);
+    if (!m || !TMDB_API_KEY.trim()) return numberedEpisodes(season, 12);
+
+    try {
+      const data = await nativeFetchJson(
+        `${TMDB_BASE}/tv/${m[1]}/season/${season}?api_key=${TMDB_API_KEY.trim()}`
+      );
+      episodes = (data.episodes || []).map((e: any) => ({
+        season,
+        episode: e.episode_number,
+        title: e.name || `Episode ${e.episode_number}`,
+        overview: e.overview || '',
+        thumbnail: e.still_path ? `${TMDB_IMG}/w300${e.still_path}` : ''
+      }));
+    } catch (err) {
+      console.error('TMDB season failed:', err);
+      return numberedEpisodes(season, 12); // not cached, so a retry can succeed
+    }
+  }
+
+  if (episodes.length > 0) episodesCache.set(key, episodes);
+  return episodes;
+}

@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "dgSpecHash": "LECnH+B6eZA=",
+  "success": true,
+  "projectFilePath": "C:\\Users\\jaivi\\Desktop\\Pirated Media App\\Pearl.Core\\Pearl.Core.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\jaivi\\.nuget\\packages\\libvlcsharp\\3.10.2\\libvlcsharp.3.10.2.nupkg.sha512",
+    "C:\\Users\\jaivi\\.nuget\\packages\\libvlcsharp.wpf\\3.10.2\\libvlcsharp.wpf.3.10.2.nupkg.sha512",
+    "C:\\Users\\jaivi\\.nuget\\packages\\microsoft.web.webview2\\1.0.4370.26\\microsoft.web.webview2.1.0.4370.26.nupkg.sha512",
+    "C:\\Users\\jaivi\\.nuget\\packages\\mono.nat\\3.0.0\\mono.nat.3.0.0.nupkg.sha512",
+    "C:\\Users\\jaivi\\.nuget\\packages\\monotorrent\\3.0.2\\monotorrent.3.0.2.nupkg.sha512",
+    "C:\\Users\\jaivi\\.nuget\\packages\\reusabletasks\\4.0.0\\reusabletasks.4.0.0.nupkg.sha512",
+    "C:\\Users\\jaivi\\.nuget\\packages\\videolan.libvlc.windows\\3.0.24\\videolan.libvlc.windows.3.0.24.nupkg.sha512"
+  ],
+  "logs": []
+}
