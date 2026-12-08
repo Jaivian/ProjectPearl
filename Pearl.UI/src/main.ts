@@ -336,7 +336,6 @@ async function openDetailModal(item: MediaItem) {
   document.getElementById('close-modal-btn')?.addEventListener('click', () => detailModal.close());
   detailModal.showModal();
 
-  // Capture element references now, before any await, so late results never grab a newer modal's elements.
   const streamList = document.getElementById('modal-stream-list')!;
   const episodeGrid = document.getElementById('episode-grid');
   const seasonSelect = document.getElementById('season-select') as HTMLSelectElement | null;
@@ -350,16 +349,16 @@ async function openDetailModal(item: MediaItem) {
     streamList.innerHTML = `<p style="color: var(--text-muted); font-size: 0.9rem;">Finding streams...</p>`;
 
     const displayItem: MediaItem & { selectedSeason?: number; selectedEpisode?: number } = isSeries
-  ? {
-      ...item,
-      title:
-        item.category === 'tv'
-          ? `${item.title} • S${String(selectedSeason).padStart(2, '0')}E${String(selectedEpisode).padStart(2, '0')}`
-          : `${item.title} • Ep ${selectedEpisode}`,
-      selectedSeason,
-      selectedEpisode
-    }
-  : item;
+      ? {
+          ...item,
+          title:
+            item.category === 'tv'
+              ? `${item.title} • S${String(selectedSeason).padStart(2, '0')}E${String(selectedEpisode).padStart(2, '0')}`
+              : `${item.title} • Ep ${selectedEpisode}`,
+          selectedSeason,
+          selectedEpisode
+        }
+      : item;
 
     const renderStreamRows = (streams: StreamingSource[]) => {
       if (isStale(gen)) return;

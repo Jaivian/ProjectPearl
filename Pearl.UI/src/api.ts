@@ -510,17 +510,28 @@ async function fetchAnimeEpisodes(item: MediaItem): Promise<EpisodeInfo[]> {
     }
   `;
 
+  const isSeasonFormat = (fmt?: string) => fmt === 'TV' || fmt === 'ONA' || fmt === 'TV_SHORT';
+
   try {
     const json = await nativePostJson(ANILIST_URL, { query, variables: { id: anilistId } });
     const media = json?.data?.Media;
     if (!media) return numberedEpisodes(1, 12);
 
+    const rawTitle = media.title?.english || media.title?.romaji || item.title;
     let count: number = media.episodes || 0;
     if (!count && media.nextAiringEpisode?.episode) count = media.nextAiringEpisode.episode - 1;
 
-    const hasPrequel = (media.relations?.edges || []).some(
-      (e: any) => e.relationType === 'PREQUEL' && e.node?.type === 'ANIME' && e.node?.format === 'TV'
+    const prequelEdge = (media.relations?.edges || []).find(
+      (e: any) => e.relationType === 'PREQUEL' && e.node?.type === 'ANIME' && isSeasonFormat(e.node?.format)
     );
+    const hasPrequel = !!prequelEdge;
+    const prequelEpisodes: number = prequelEdge?.node?.episodes || 0;
+
+    const partMatch = rawTitle.match(/\b(?:Part|Cour)\s*(\d+)\b/i);
+    const partNum = partMatch ? Number(partMatch[1]) : 1;
+    const seasonMatch = rawTitle.match(/\b(?:Season|S)\s*(\d+)\b|\b(\d+)(?:nd|rd|th)\s+Season\b/i);
+    const detectedSeason = seasonMatch ? Number(seasonMatch[1] || seasonMatch[2]) : 1;
+    const isSequelOrSplit = hasPrequel || detectedSeason > 1 || partNum > 1;
 
     const parsedFeed: { num: number; title: string; thumbnail: string }[] = [];
     for (const se of media.streamingEpisodes || []) {
@@ -535,7 +546,8 @@ async function fetchAnimeEpisodes(item: MediaItem): Promise<EpisodeInfo[]> {
       const minEp = Math.min(...parsedFeed.map((x) => x.num));
       const maxEp = Math.max(...parsedFeed.map((x) => x.num));
 
-      if (hasPrequel && minEp > 1 && maxEp - minEp + 1 <= count + 2) {
+      // Continuous numbering on a sequel/part (e.g., Eps 13..25 or 26..37)
+      if (isSequelOrSplit && minEp > 1 && maxEp - minEp + 1 <= count + 2) {
         const offset = minEp - 1;
         for (const entry of parsedFeed) {
           const localEp = entry.num - offset;
@@ -543,7 +555,9 @@ async function fetchAnimeEpisodes(item: MediaItem): Promise<EpisodeInfo[]> {
             byNumber.set(localEp, { title: entry.title, thumbnail: entry.thumbnail });
           }
         }
-      } else if (!hasPrequel && maxEp <= count + 2) {
+      }
+      // Season 1 Part 1 only (blocks Season 1 feeds from leaking onto Season 2/3 or Part 2)
+      else if (!isSequelOrSplit && maxEp <= count + 2) {
         for (const entry of parsedFeed) {
           if (entry.num >= 1 && entry.num <= count && !byNumber.has(entry.num)) {
             byNumber.set(entry.num, { title: entry.title, thumbnail: entry.thumbnail });
@@ -552,17 +566,17 @@ async function fetchAnimeEpisodes(item: MediaItem): Promise<EpisodeInfo[]> {
       }
     }
 
-    // If AniList lacks valid per-episode metadata (common on Season 2+), pull rich thumbnails, titles & overviews from TMDB
+    // Fill missing episode metadata from TMDB using exact season + Part 2 episode offset
     if (byNumber.size < count && TMDB_API_KEY.trim()) {
-      const rawTitle = media.title?.english || media.title?.romaji || item.title;
-      const seasonMatch = rawTitle.match(/\b(?:Season|S)\s*(\d+)\b|\b(\d+)(?:nd|rd|th)\s+Season\b/i);
-      const detectedSeason = seasonMatch ? Number(seasonMatch[1] || seasonMatch[2]) : 1;
       const baseTitle = rawTitle
         .replace(/\b(?:Season|S)\s*\d+\b/gi, '')
         .replace(/\b\d+(?:nd|rd|th)\s+Season\b/gi, '')
-        .replace(/\bPart\s*\d+\b/gi, '')
+        .replace(/\b(?:Part|Cour)\s*\d+\b/gi, '')
         .replace(/[:\-–]\s*$/, '')
         .trim();
+
+      // If this is Part 2+ of a season, TMDB stores its episodes after the prequel's episodes in the same season
+      const tmdbEpOffset = partNum > 1 ? prequelEpisodes : 0;
 
       try {
         const key = TMDB_API_KEY.trim();
@@ -575,10 +589,14 @@ async function fetchAnimeEpisodes(item: MediaItem): Promise<EpisodeInfo[]> {
             `${TMDB_BASE}/tv/${match.id}/season/${detectedSeason}?api_key=${key}`
           );
           for (const ep of seasonJson.episodes || []) {
-            byNumber.set(ep.episode_number, {
-              title: ep.name || '',
-              thumbnail: ep.still_path ? `${TMDB_IMG}/w300${ep.still_path}` : '',
-              overview: ep.overview || ''
+            const localEp = ep.episode_number - tmdbEpOffset;
+            if (localEp < 1 || (count > 0 && localEp > count)) continue;
+
+            const existing = byNumber.get(localEp);
+            byNumber.set(localEp, {
+              title: existing?.title || ep.name || '',
+              thumbnail: existing?.thumbnail || (ep.still_path ? `${TMDB_IMG}/w300${ep.still_path}` : ''),
+              overview: existing?.overview || ep.overview || ''
             });
           }
         }
@@ -603,7 +621,6 @@ async function fetchAnimeEpisodes(item: MediaItem): Promise<EpisodeInfo[]> {
     return numberedEpisodes(1, 12);
   }
 }
-
 /**
  * Episode list for one season. tmdb-tv-* uses /tv/{id}/season/{n}; anilist-* ignores `season`
  * (AniList entries are single seasons). Returns numbered fallback cards when a request fails.
@@ -646,3 +663,5 @@ export async function fetchSeasonEpisodes(item: MediaItem, season = 1): Promise<
   if (episodes.length > 0) episodesCache.set(key, episodes);
   return episodes;
 }
+
+
