@@ -647,3 +647,157 @@ dialog.glass-modal {
   overflow: hidden;
 }
 
+.player-buffering {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 26px;
+  border-radius: 16px;
+  background: rgba(12, 15, 24, 0.72);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  pointer-events: none;
+  z-index: 15;
+  transition: opacity 0.25s ease;
+}
+
+.player-buffering.hidden {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.pearl-spinner {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.15);
+  border-top-color: var(--accent, #7dd3fc);
+  animation: pearlSpin 0.85s linear infinite;
+}
+
+#buffering-label {
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.9);
+  letter-spacing: 0.02em;
+}
+
+@keyframes pearlSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+body.iframe-mode #player-overlay {
+  opacity: 1 !important;
+  visibility: visible !important;
+  z-index: 30 !important;
+  pointer-events: none !important;
+  background: transparent !important;
+}
+
+body.iframe-mode #player-overlay .hud-top {
+  pointer-events: auto !important;
+  background: linear-gradient(to bottom, rgba(9, 11, 16, 0.88), transparent);
+}
+
+body.iframe-mode #player-overlay .hud-bottom {
+  display: none !important;
+}
+
+#carousels-container img {
+  -webkit-user-drag: none;
+  user-select: none;
+}
+
+#carousels-container .dragging {
+  cursor: grabbing !important;
+  scroll-behavior: auto !important;
+  scroll-snap-type: none !important;
+}
+
+.category-grid-section {
+  padding: 20px 32px 48px;
+}
+
+.category-grid-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 18px;
+}
+
+.category-grid-header h2 {
+  font-size: 1.4rem;
+  font-weight: 700;
+}
+
+.category-grid-count {
+  font-size: 0.85rem;
+  opacity: 0.7;
+}
+
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 20px;
+}
+
+.catalog-grid > * {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+}
+
+.carousel-section.grid-mode .carousel-row {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)) !important;
+  gap: 20px !important;
+  overflow-x: visible !important;
+  padding-bottom: 40px;
+}
+
+.carousel-section.grid-mode .media-card {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  flex: unset !important;
+}
+
+/* Modern Sleek Scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  transition: background 0.2s ease;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(125, 211, 252, 0.45);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}

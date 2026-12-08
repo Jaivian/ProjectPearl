@@ -174,3 +174,109 @@
 2026-12-07 21:11:46.102: [INFO] BookmarkModelLoaded, ids_reassigned: 0
 2026-12-07 21:11:46.102: [INFO] BookmarksLoadDropped droppedNodes=0
 2026-12-07 21:11:46.102: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-07 21:40:16.294: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-07 21:45:48.607: [INFO] CurrentProfilePath: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-07 21:45:48.608: [INFO] Profiles total count: 1
+2026-12-07 21:45:48.608: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-07T21:40:16.043Z
+2026-12-07 21:45:48.608: [INFO] LastUsedProfileDir: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-07 21:45:48.608: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-07T21:40:16.043Z
+2026-12-07 21:45:48.608: [INFO] OnDoneLoading sync enabled: 0
+2026-12-07 21:45:48.608: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-07 21:45:48.608: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-07 21:45:48.608: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-07 22:38:56.696: [INFO] CurrentProfilePath: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-07 22:38:56.696: [INFO] Profiles total count: 1
+2026-12-07 22:38:56.696: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-07T22:37:17.650Z
+2026-12-07 22:38:56.696: [INFO] LastUsedProfileDir: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-07 22:38:56.696: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-07T22:37:17.650Z
+2026-12-07 22:38:56.696: [INFO] OnDoneLoading sync enabled: 0
+2026-12-07 22:38:56.696: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-07 22:38:56.696: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-07 22:38:56.696: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-07 23:11:41.189: [INFO] CurrentProfilePath: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-07 23:11:41.189: [INFO] Profiles total count: 1
+2026-12-07 23:11:41.189: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-07T22:38:59.238Z
+2026-12-07 23:11:41.189: [INFO] LastUsedProfileDir: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-07 23:11:41.189: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-07T22:38:59.238Z
+2026-12-07 23:11:41.189: [INFO] OnDoneLoading sync enabled: 0
+2026-12-07 23:11:41.189: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-07 23:11:41.189: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-07 23:11:41.189: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-07 23:33:49.476: [INFO] CurrentProfilePath: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-07 23:33:49.476: [INFO] Profiles total count: 1
+2026-12-07 23:33:49.476: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-07T23:33:09.352Z
+2026-12-07 23:33:49.476: [INFO] LastUsedProfileDir: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-07 23:33:49.476: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-07T23:33:09.352Z
+2026-12-07 23:33:49.476: [INFO] OnDoneLoading sync enabled: 0
+2026-12-07 23:33:49.476: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-07 23:33:49.476: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-07 23:33:49.476: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-07 23:46:43.234: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-07 23:46:52.562: [INFO] CurrentProfilePath: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-07 23:46:52.562: [INFO] Profiles total count: 1
+2026-12-07 23:46:52.562: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-07T23:44:54.566Z
+2026-12-07 23:46:52.562: [INFO] LastUsedProfileDir: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-07 23:46:52.562: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-07T23:44:54.566Z
+2026-12-07 23:46:52.562: [INFO] OnDoneLoading sync enabled: 0
+2026-12-07 23:46:52.562: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-07 23:46:52.562: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-07 23:46:52.562: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-07 23:55:04.131: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-07 23:55:12.107: [INFO] CurrentProfilePath: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-07 23:55:12.107: [INFO] Profiles total count: 1
+2026-12-07 23:55:12.107: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-07T23:55:04.022Z
+2026-12-07 23:55:12.107: [INFO] LastUsedProfileDir: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-07 23:55:12.107: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-07T23:55:04.022Z
+2026-12-07 23:55:12.107: [INFO] OnDoneLoading sync enabled: 0
+2026-12-07 23:55:12.107: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-07 23:55:12.107: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-07 23:55:12.107: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-08 00:51:42.196: [INFO] CurrentProfilePath: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-08 00:51:42.196: [INFO] Profiles total count: 1
+2026-12-08 00:51:42.196: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-08T00:43:04.289Z
+2026-12-08 00:51:42.196: [INFO] LastUsedProfileDir: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-08 00:51:42.196: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-08T00:43:04.289Z
+2026-12-08 00:51:42.196: [INFO] OnDoneLoading sync enabled: 0
+2026-12-08 00:51:42.196: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-08 00:51:42.196: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-08 00:51:42.196: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-08 01:30:18.051: [INFO] CurrentProfilePath: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-08 01:30:18.051: [INFO] Profiles total count: 1
+2026-12-08 01:30:18.051: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-08T01:16:54.892Z
+2026-12-08 01:30:18.051: [INFO] LastUsedProfileDir: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-08 01:30:18.051: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-08T01:16:54.892Z
+2026-12-08 01:30:18.051: [INFO] OnDoneLoading sync enabled: 0
+2026-12-08 01:30:18.051: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-08 01:30:18.051: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-08 01:30:18.051: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-08 02:21:23.442: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-08 02:21:34.076: [INFO] CurrentProfilePath: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-08 02:21:34.076: [INFO] Profiles total count: 1
+2026-12-08 02:21:34.076: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-08T02:21:23.289Z
+2026-12-08 02:21:34.076: [INFO] LastUsedProfileDir: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-08 02:21:34.076: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-08T02:21:23.289Z
+2026-12-08 02:21:34.076: [INFO] OnDoneLoading sync enabled: 0
+2026-12-08 02:21:34.076: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-08 02:21:34.076: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-08 02:21:34.076: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-08 04:39:03.135: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-08 05:37:26.716: [INFO] CurrentProfilePath: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-08 05:37:26.716: [INFO] Profiles total count: 1
+2026-12-08 05:37:26.716: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-08T04:38:58.805Z
+2026-12-08 05:37:26.716: [INFO] LastUsedProfileDir: C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-08 05:37:26.716: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\Desktop\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-08T04:38:58.805Z
+2026-12-08 05:37:26.716: [INFO] OnDoneLoading sync enabled: 0
+2026-12-08 05:37:26.716: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-08 05:37:26.716: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-08 05:37:26.716: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-08 05:41:04.188: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-08 05:44:28.663: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-08 05:44:28.663: [INFO] Profiles total count: 1
+2026-12-08 05:44:28.664: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-08T05:41:04.056Z
+2026-12-08 05:44:28.664: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-08 05:44:28.664: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-08T05:41:04.056Z
+2026-12-08 05:44:28.664: [INFO] OnDoneLoading sync enabled: 0
+2026-12-08 05:44:28.664: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-08 05:44:28.664: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-08 05:44:28.664: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-08 05:48:54.908: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1

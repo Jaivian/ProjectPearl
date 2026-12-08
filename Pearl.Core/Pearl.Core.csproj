@@ -6,8 +6,13 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <ApplicationIcon>pearl.ico</ApplicationIcon>
     <AssemblyName>Pearl</AssemblyName>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="pearl.ico" />
+  </ItemGroup>
 
   <Target Name="BuildWebUI" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
     <Exec WorkingDirectory="..\Pearl.UI" Command="npm run build" />

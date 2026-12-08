@@ -4,6 +4,7 @@
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         xmlns:vlc="clr-namespace:LibVLCSharp.WPF;assembly=LibVLCSharp.WPF"
         Title="Pearl" Height="820" Width="1380"
+        Icon="pearl.ico"
         WindowStartupLocation="CenterScreen"
         Background="#0B0D12">
     <Grid>

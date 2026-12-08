@@ -1,6 +1,6 @@
 import './style.css';
 import { type MediaCategory, type MediaItem, type StreamingSource } from './data';
-import { fetchTrendingAnime, fetchTrendingMovies, fetchTrendingTV, fetchSportsEvents, searchAllCatalog, fetchSeasonEpisodes, fetchTvSeasons, type EpisodeInfo } from './api';
+import { fetchTrendingAnime, fetchTrendingMovies, fetchTrendingTV, fetchCategoryMovies, fetchCategoryTV, fetchCategoryAnime, fetchSportsEvents, searchAllCatalog, fetchSeasonEpisodes, fetchTvSeasons, type EpisodeInfo } from './api';
 import { deleteSource, getEmbedStreams, getOutOfBoxStreams, getSavedSources, saveSource } from './stream';
 
 const origError = console.error;
@@ -44,6 +44,80 @@ const timeDisplay = document.getElementById('time-display')!;
 const audioSelect = document.getElementById('audio-track-select') as HTMLSelectElement;
 const subSelect = document.getElementById('sub-track-select') as HTMLSelectElement;
 
+let activeDragTrack: HTMLElement | null = null;
+let dragStartX = 0;
+let dragScrollStart = 0;
+let didDrag = false;
+let lastDragX = 0;
+let dragVelocity = 0;
+let inertiaRaf = 0;
+
+carouselsContainer.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
+  cancelAnimationFrame(inertiaRaf);
+
+  let el = e.target as HTMLElement | null;
+  while (el && el !== carouselsContainer) {
+    if (el.scrollWidth > el.clientWidth + 4) {
+      activeDragTrack = el;
+      break;
+    }
+    el = el.parentElement;
+  }
+  if (!activeDragTrack) return;
+
+  didDrag = false;
+  dragStartX = e.pageX;
+  lastDragX = e.pageX;
+  dragVelocity = 0;
+  dragScrollStart = activeDragTrack.scrollLeft;
+  activeDragTrack.classList.add('dragging');
+});
+
+window.addEventListener('mousemove', (e) => {
+  if (!activeDragTrack) return;
+  const walk = e.pageX - dragStartX;
+  dragVelocity = e.pageX - lastDragX;
+  lastDragX = e.pageX;
+
+  if (Math.abs(walk) > 5) {
+    didDrag = true;
+    e.preventDefault();
+    activeDragTrack.scrollLeft = dragScrollStart - walk;
+  }
+});
+
+window.addEventListener('mouseup', () => {
+  if (!activeDragTrack) return;
+  const track = activeDragTrack;
+  activeDragTrack = null;
+
+  // Smooth touchpad-like momentum glide on release
+  let velocity = dragVelocity;
+  const glide = () => {
+    if (Math.abs(velocity) < 0.5) {
+      track.classList.remove('dragging');
+      return;
+    }
+    track.scrollLeft -= velocity;
+    velocity *= 0.92;
+    inertiaRaf = requestAnimationFrame(glide);
+  };
+  inertiaRaf = requestAnimationFrame(glide);
+});
+
+carouselsContainer.addEventListener(
+  'click',
+  (e) => {
+    if (didDrag) {
+      e.preventDefault();
+      e.stopPropagation();
+      didDrag = false;
+    }
+  },
+  true
+);
+
 
 function renderHero(item: MediaItem) {
   if (!item) return;
@@ -74,25 +148,37 @@ function createCardElement(item: MediaItem): HTMLElement {
   return card;
 }
 
-function renderSections(sections: { title: string; items: MediaItem[] }[]) {
+function renderSections(sections: { title: string; items: MediaItem[] }[], gridMode = false) {
   carouselsContainer.innerHTML = '';
 
-  const firstValid = sections.find((s) => s.items.length > 0)?.items[0];
-  if (firstValid) renderHero(firstValid);
+  // Update the Hero Banner to match the first item of the active tab/section
+  const leadItem = sections.find((s) => s.items.length > 0)?.items[0];
+  if (leadItem) {
+    renderHero(leadItem);
+  }
 
-  for (const section of sections) {
-    if (section.items.length === 0) continue;
+  for (const sec of sections) {
+    if (!sec.items.length) continue;
 
-    const sectionEl = document.createElement('section');
-    sectionEl.className = 'carousel-section';
-    sectionEl.innerHTML = `<h2>${section.title}</h2>`;
+    const section = document.createElement('section');
+    section.className = `carousel-section${gridMode ? ' grid-mode' : ''}`;
 
-    const track = document.createElement('div');
-    track.className = 'carousel-track';
-    section.items.forEach((item) => track.appendChild(createCardElement(item)));
+    const heading = document.createElement('h2');
+    heading.className = 'carousel-title';
+    heading.textContent = sec.title;
+    section.appendChild(heading);
 
-    sectionEl.appendChild(track);
-    carouselsContainer.appendChild(sectionEl);
+    const row = document.createElement('div');
+    row.className = 'carousel-row';
+
+    for (const item of sec.items) {
+      const card = createCardElement(item);
+      card.addEventListener('mouseenter', () => renderHero(item));
+      row.appendChild(card);
+    }
+
+    section.appendChild(row);
+    carouselsContainer.appendChild(section);
   }
 }
 
@@ -100,7 +186,7 @@ async function refreshCatalogView() {
   if (searchQuery.trim().length > 1) {
     carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">Searching "${searchQuery}"...</p>`;
     const results = await searchAllCatalog(searchQuery);
-    renderSections([{ title: `Search Results for "${searchQuery}"`, items: results }]);
+    renderSections([{ title: `Search Results for "${searchQuery}" (${results.length})`, items: results }], true);
     return;
   }
 
@@ -110,15 +196,30 @@ async function refreshCatalogView() {
       { title: 'Popular Anime (Live AniList)', items: animeCache },
       { title: 'Top TV Shows', items: tvCache },
       { title: 'Live & Replay Sports', items: sportsCache }
-    ]);
+    ], true);
   } else if (activeCategory === 'movie') {
-    renderSections([{ title: 'Trending Movies', items: moviesCache }]);
+    if (moviesCache.length > 0) renderSections([{ title: `Movies (${moviesCache.length})`, items: moviesCache }], true);
+    const fullMovies = await fetchCategoryMovies();
+    if (activeCategory === 'movie' && fullMovies.length > 0) {
+      moviesCache = fullMovies;
+      renderSections([{ title: `Movies (${fullMovies.length})`, items: fullMovies }], true);
+    }
   } else if (activeCategory === 'anime') {
-    renderSections([{ title: 'Popular Anime', items: animeCache }]);
+    if (animeCache.length > 0) renderSections([{ title: `Anime (${animeCache.length})`, items: animeCache }], true);
+    const fullAnime = await fetchCategoryAnime();
+    if (activeCategory === 'anime' && fullAnime.length > 0) {
+      animeCache = fullAnime;
+      renderSections([{ title: `Anime (${fullAnime.length})`, items: fullAnime }], true);
+    }
   } else if (activeCategory === 'tv') {
-    renderSections([{ title: 'Top TV Shows', items: tvCache }]);
+    if (tvCache.length > 0) renderSections([{ title: `TV Shows (${tvCache.length})`, items: tvCache }], true);
+    const fullTV = await fetchCategoryTV();
+    if (activeCategory === 'tv' && fullTV.length > 0) {
+      tvCache = fullTV;
+      renderSections([{ title: `TV Shows (${fullTV.length})`, items: fullTV }], true);
+    }
   } else if (activeCategory === 'sports') {
-    renderSections([{ title: 'Live & Replay Sports', items: sportsCache }]);
+    renderSections([{ title: 'Live & Replay Sports', items: sportsCache }], true);
   }
 }
 
@@ -248,15 +349,17 @@ async function openDetailModal(item: MediaItem) {
     const gen = ++loadGeneration;
     streamList.innerHTML = `<p style="color: var(--text-muted); font-size: 0.9rem;">Finding streams...</p>`;
 
-    const displayItem: MediaItem = isSeries
-      ? {
-          ...item,
-          title:
-            item.category === 'tv'
-              ? `${item.title} • S${String(selectedSeason).padStart(2, '0')}E${String(selectedEpisode).padStart(2, '0')}`
-              : `${item.title} • Ep ${selectedEpisode}`
-        }
-      : item;
+    const displayItem: MediaItem & { selectedSeason?: number; selectedEpisode?: number } = isSeries
+  ? {
+      ...item,
+      title:
+        item.category === 'tv'
+          ? `${item.title} • S${String(selectedSeason).padStart(2, '0')}E${String(selectedEpisode).padStart(2, '0')}`
+          : `${item.title} • Ep ${selectedEpisode}`,
+      selectedSeason,
+      selectedEpisode
+    }
+  : item;
 
     const renderStreamRows = (streams: StreamingSource[]) => {
       if (isStale(gen)) return;
@@ -280,7 +383,9 @@ async function openDetailModal(item: MediaItem) {
             <span class="pill">▶ Play</span>
           </div>
         `;
-        row.addEventListener('click', () => startPlayback(displayItem, stream, backupMagnets));
+        row.addEventListener('click', () =>
+          startPlayback(displayItem, stream, backupMagnets, selectedSeason, selectedEpisode)
+        );
         streamList.appendChild(row);
       });
     };
@@ -397,18 +502,29 @@ function updateModeButton(stream: StreamingSource) {
     : 'IFrame Mode is only available for HTTP embed links';
 }
 
+let currentPlaySeason = 1;
+let currentPlayEpisode = 1;
+
 btnPlayerMode?.addEventListener('click', () => {
   if (!currentPlayItem || !currentPlayStream) return;
   if (!/^https?:\/\//i.test(currentPlayStream.magnetOrURL)) return;
 
   playerMode = playerMode === 'native' ? 'iframe' : 'native';
-  startPlayback(currentPlayItem, currentPlayStream, currentBackupMagnets);
+  startPlayback(
+    currentPlayItem,
+    currentPlayStream,
+    currentBackupMagnets,
+    currentPlaySeason,
+    currentPlayEpisode
+  );
 });
 
-function startPlayback(item: MediaItem, stream: StreamingSource, backupMagnets: string[] = []) {
+function startPlayback(item: MediaItem, stream: StreamingSource, backupMagnets: string[] = [], season = 1, episode = 1) {
   currentPlayItem = item;
   currentPlayStream = stream;
   currentBackupMagnets = backupMagnets;
+  currentPlaySeason = season;
+  currentPlayEpisode = episode;
 
   const isHttp = /^https?:\/\//i.test(stream.magnetOrURL);
   if (!isHttp) playerMode = 'native';
@@ -422,22 +538,56 @@ function startPlayback(item: MediaItem, stream: StreamingSource, backupMagnets: 
   btnPlayPause.textContent = '❚❚';
   showHudTemporarily();
 
-   if (playerMode === 'iframe' && isHttp) {
+  if (playerMode === 'iframe' && isHttp) {
     sendToHost({ action: 'STOP_STREAM' });
+    setBuffering(false);
+    document.body.classList.add('iframe-mode');
     hudStats.textContent = 'IFrame Mode (Chromium)';
-    embedIframe.src = stream.magnetOrURL;
+
+     const isDirectMedia = /\.(m3u8|mp4|webm)(\?|#|$)/i.test(stream.magnetOrURL);
+    if (isDirectMedia) {
+      const hlsCdn = 'https://jsdelivr.net' + '/npm/hls.js@latest';
+      embedIframe.removeAttribute('src');
+      embedIframe.srcdoc = `<!doctype html>
+<html><body style="margin:0;background:#000;display:flex;align-items:center;justify-content:center;height:100vh;overflow:hidden;">
+<video id="v" controls autoplay muted playsinline style="width:100%;height:100%;object-fit:contain;"></video>
+<script src="${hlsCdn}"></script>
+<script>
+  const url = ${JSON.stringify(stream.magnetOrURL)};
+  const v = document.getElementById('v');
+  if (url.includes('.m3u8') && window.Hls && Hls.isSupported()) {
+    const hls = new Hls();
+    hls.loadSource(url);
+    hls.attachMedia(v);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      v.muted = false;
+      v.play().catch(() => { v.muted = true; v.play(); });
+    });
+  } else {
+    v.src = url;
+    v.play().catch(() => { v.muted = true; v.play(); });
+  }
+</script></body></html>`;
+    } else {
+      embedIframe.removeAttribute('srcdoc');
+      embedIframe.src = stream.magnetOrURL;
+    }
+
     embedIframe.style.display = 'block';
     return;
   }
 
   // Native LibVLC Mode
-   embedIframe.src = 'about:blank';
+  document.body.classList.remove('iframe-mode');
+  embedIframe.removeAttribute('srcdoc');
+  embedIframe.src = 'about:blank';
   embedIframe.style.display = 'none';
-  embedIframe.classList.add('hidden');
   if (hudBottom) hudBottom.style.display = '';
-  hudStats.textContent = `Buffering • ${stream.seeders} seeders`;
 
   const isMagnet = stream.magnetOrURL.toLowerCase().startsWith('magnet:?');
+  hudStats.textContent = `Buffering • ${stream.seeders} seeders`;
+  setBuffering(true, isMagnet ? 'Finding peers & metadata...' : 'Loading stream...');
+
   const raceUris = isMagnet
     ? Array.from(new Set([stream.magnetOrURL, ...backupMagnets])).slice(0, 3)
     : [stream.magnetOrURL];
@@ -446,25 +596,31 @@ function startPlayback(item: MediaItem, stream: StreamingSource, backupMagnets: 
     action: 'PLAY_STREAM',
     title: item.title,
     uri: stream.magnetOrURL,
-    uris: raceUris
+    uris: raceUris,
+    season,
+    episode
   });
 
   applyVolumeUI(true);
 }
 
 function stopPlayback() {
+  embedIframe.removeAttribute('srcdoc');
   embedIframe.src = 'about:blank';
   embedIframe.style.display = 'none';
+
   if (hudBottom) hudBottom.style.display = '';
   currentPlayItem = null;
   currentPlayStream = null;
 
-  document.body.classList.remove('playing-mode');
+  document.body.classList.remove('playing-mode', 'iframe-mode');
   playerOverlay.classList.add('hidden');
   document.body.style.cursor = 'default';
+  setBuffering(false);
   isPlaying = false;
   sendToHost({ action: 'STOP_STREAM' });
 }
+
 
 
 function showHudTemporarily() {
@@ -502,6 +658,7 @@ timeline.addEventListener('click', (e) => {
   const rect = timeline.getBoundingClientRect();
   const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
   timelineProgress.style.width = `${ratio * 100}%`;
+  setBuffering(true, 'Seeking...');
   sendToHost({ action: 'SEEK_STREAM', position: ratio });
 });
 
@@ -543,6 +700,7 @@ btnPlayPause.addEventListener('click', () => {
 (window as any).chrome?.webview?.addEventListener('message', (event: any) => {
     const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
     if (data.type === 'STREAM_STATS') {
+    if (bufferingLabel && !playerBuffering?.classList.contains('hidden')) bufferingLabel.textContent = `Buffering • ${data.speed} (${data.peers} peers)`;
       hudStats.textContent = `${data.speed} • ${data.peers} peers • ${data.progress}%`;
     }
 
@@ -555,6 +713,7 @@ btnPlayPause.addEventListener('click', () => {
     }
 
     if (data.type === 'TIME_UPDATE') {
+      setBuffering(false)
       const pct = data.totalMs > 0 ? (data.currentMs / data.totalMs) * 100 : 0;
       timelineProgress.style.width = `${pct}%`;
       timeDisplay.textContent = `${formatTime(data.currentMs)} / ${formatTime(data.totalMs)}`;
@@ -726,6 +885,14 @@ btnMute?.addEventListener('click', () => {
 // Initialize slider & icon on startup
 applyVolumeUI(false);
 
+const playerBuffering = document.getElementById('player-buffering');
+const bufferingLabel = document.getElementById('buffering-label');
+
+function setBuffering(active: boolean, text = 'Buffering stream...') {
+  if (!playerBuffering) return;
+  if (bufferingLabel) bufferingLabel.textContent = text;
+  playerBuffering.classList.toggle('hidden', !active);
+}
 
 
 // Load Live Catalogs on Startup

@@ -16,7 +16,7 @@ const STREAM_TTL = 10 * 60 * 1000; // 10 minutes
 const MAX_RESULTS = 25;
 const MIN_SEEDERS = 5; // torrent-only mode: preferred minimum, relaxed if nothing passes
 const PREFER_4K = false; // debrid mode: 4K/HEVC often fails in browsers, so 1080p ranks first
-const DEBUG = false; // set true to log each step to the console
+const DEBUG = true; // set true to log each step to the console
 
 // Torrentio infoHash results carry no trackers, so add some for torrent-only mode.
 const TRACKERS = [
@@ -178,6 +178,29 @@ function decodeRisk(label: string): number {
   return risk;
 }
 
+function hasExactSeasonEpisodeTag(title: string, season: number, episode: number, isAnime: boolean): boolean {
+  const clean = title.split('\n')[0];
+  const ePad = String(episode).padStart(2, '0');
+  const sPad = String(season).padStart(2, '0');
+
+  const exactPatterns = [
+    new RegExp(`\\bS0?${season}\\s*E0*${episode}(?!\\d)`, 'i'),
+    new RegExp(`\\bS(?:${season}|${sPad})[-_.]?0*${ePad}(?!\\d)`, 'i'),
+    new RegExp(`\\b${season}x0*${episode}(?!\\d)`, 'i')
+  ];
+
+  if (exactPatterns.some((rx) => rx.test(clean))) return true;
+
+  if (isAnime) {
+    return (
+      new RegExp(`(?:^|[\\s._\\-\\[\\(])(?:E|EP)\\s*0*${episode}(?!\\d)`, 'i').test(clean) ||
+      new RegExp(`\\s-\\s0*${episode}(?:v\\d)?(?:[\\s._\\-\\[\\(]|$)`).test(clean)
+    );
+  }
+
+  return false;
+}
+
 // Higher is better.
 function scoreStream(s: StreamingSource): number {
   const risk = decodeRisk(s.label);
@@ -278,10 +301,72 @@ function isCachedDebrid(s: any): boolean {
   return /\+\]/.test(String(s.name || '').split('\n')[0]);
 }
 
-function parseStreams(rawStreams: any[], item: MediaItem): StreamingSource[] {
+function matchesRequestedEpisode(title: string, season: number, episode: number, isAnime: boolean): boolean {
+  const cleanTitle = title.split('\n')[0];
+
+  // 1. Reject universal movie/special/extra tags
+  if (/\b(movie|movies|film|special|specials|ova|ona|recap|episode\s+of)\b/i.test(cleanTitle)) {
+    return false;
+  }
+
+  // 2. Match explicit SxxExx (1 to 4 digits)
+  const seMatch = cleanTitle.match(/\bS(\d{1,2})\s*E(\d{1,4})\b/i);
+  if (seMatch) {
+    const s = parseInt(seMatch[1], 10);
+    const e = parseInt(seMatch[2], 10);
+    return isAnime ? e === episode : s === season && e === episode;
+  }
+
+  const compactMatch = cleanTitle.match(/\bS(\d{1,2})[-_.]?(\d{2,4})(?!\d)/i);
+  if (compactMatch) {
+    const s = parseInt(compactMatch[1], 10);
+    const e = parseInt(compactMatch[2], 10);
+    return isAnime ? e === episode : s === season && e === episode;
+  }
+
+  // 3. Match explicit 1x02 format
+  const xMatch = cleanTitle.match(/\b(\d{1,2})x(\d{1,4})\b/i);
+  if (xMatch) {
+    const s = parseInt(xMatch[1], 10);
+    const e = parseInt(xMatch[2], 10);
+    return isAnime ? e === episode : s === season && e === episode;
+  }
+
+  // 4. Match explicit episode numbers: E02, EP0002, Episode 2, "- 0002 ", "[0002]"
+  const epMatch =
+    cleanTitle.match(/(?:^|[\s._\-\[\(])(?:E|EP|Episode)\s*0*(\d{1,4})(?!\d)/i) ||
+    cleanTitle.match(/\s-\s0*(\d{1,4})(?:v\d)?(?:[\s._\-\[\(]|$)/) ||
+    cleanTitle.match(/\[0*(\d{1,4})(?:v\d)?\]/);
+  if (epMatch) {
+    return parseInt(epMatch[1], 10) === episode;
+  }
+
+  // 5. Allow multi-episode batch packs (e.g., 0001-1100, Batch, Complete, Season 1)
+  if (/\b(batch|complete|season\s*\d+|s\d{1,2})\b/i.test(cleanTitle) || /\b0*1\s*[-~]\s*\d{2,4}\b/.test(cleanTitle)) {
+    return true;
+  }
+
+  // Reject un-numbered standalone releases (typically movies/specials)
+  return false;
+}
+
+function parseStreams(rawStreams: any[], item: MediaItem, season = 1, episode = 1): StreamingSource[] {
   const debridOn = !!getDebridConfig();
+  const isMovie = item.category === 'movie';
+  const isAnime = item.id.startsWith('anilist-') || (item.category as string) === 'anime';
 
   let raw = rawStreams.filter((s) => s && (s.infoHash || s.url));
+
+  // Filter out wrong-episode releases for TV shows and Anime
+  if (!isMovie) {
+    const episodeMatched = raw.filter((s) =>
+      matchesRequestedEpisode(String(s.title || ''), season, episode, isAnime)
+    );
+    // Keep filtered list if matches exist; fall back to raw only if Torrentio returned nothing matching
+    if (episodeMatched.length > 0) {
+      raw = episodeMatched;
+    }
+  }
 
   if (debridOn) {
     // Only instantly-available results; fall back to everything if none are cached.
@@ -305,14 +390,32 @@ function parseStreams(rawStreams: any[], item: MediaItem): StreamingSource[] {
     };
   });
 
+  let sizedPool = all;
+  if (!isMovie) {
+    const maxSingleEpGB = isAnime ? 5 : 8;
+    const singleEpSized = all.filter((s) => {
+      const gb = sizeToGB(s.size);
+      return gb === 0 || gb <= maxSingleEpGB;
+    });
+    if (singleEpSized.length > 0) {
+      sizedPool = singleEpSized;
+    }
+  }
+
   // Prefer healthy torrents, but never return an empty list if streams exist.
-  const healthy = all.filter((s) => s.seeders >= MIN_SEEDERS);
-  const pool = healthy.length > 0 ? healthy : all;
+  const healthy = sizedPool.filter((s) => s.seeders >= MIN_SEEDERS);
+  const pool = healthy.length > 0 ? healthy : sizedPool;
   log(`parsed ${all.length} streams, ${healthy.length} healthy`);
 
-  return pool.sort((a, b) => scoreStream(b) - scoreStream(a)).slice(0, MAX_RESULTS);
+  return pool
+    .sort((a, b) => {
+      const aExact = !isMovie && hasExactSeasonEpisodeTag(a.label, season, episode, isAnime) ? 1 : 0;
+      const bExact = !isMovie && hasExactSeasonEpisodeTag(b.label, season, episode, isAnime) ? 1 : 0;
+      if (aExact !== bExact) return bExact - aExact;
+      return scoreStream(b) - scoreStream(a);
+    })
+    .slice(0, MAX_RESULTS);
 }
-
 /**
  * Fetches streams for movies, TV shows and anime.
  * Uses debrid (direct HTTP links) when configured via setDebridConfig(), otherwise magnets.
@@ -359,7 +462,7 @@ export async function getOutOfBoxStreams(
     log('fetching', redact(url));
     // Debrid lookups check availability on the provider, so allow a bit more time.
     const data = await withTimeout(fetchJson(url), 20000);
-    const streams = parseStreams(data?.streams || [], item);
+    const streams = parseStreams(data?.streams || [], item, season, episode);
 
     if (streams.length > 0) streamCache.set(path, { at: Date.now(), data: streams });
     return streams;
@@ -368,3 +471,4 @@ export async function getOutOfBoxStreams(
     return [];
   }
 }
+

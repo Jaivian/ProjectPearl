@@ -1,3 +1,113 @@
+0:12:22 Tab1 StartNav17 #renderer-user #auto_subframe
+0:12:22 Tab1 FinishNav17
+0:12:22 Tab1 PageLoad
+0:14:52 Widget Closed: 
+0:17:37 Widget Closed: TooltipAura
+0:18:05 Widget Closed: 
+0:18:08 Widget Closed: TooltipAura
+0:18:09 Widget Closed: 
+0:18:33 Widget Closed: MenuHost
+0:18:40 Widget Closed: MenuHost
+0:18:40 Widget Closed: MenuHost
+0:19:20 Widget Closed: TooltipAura
+0:19:23 Widget Closed: MenuHost
+0:19:32 Widget Closed: MenuHost
+0:31:03 Tab1 StartNav18 #renderer-user #auto_subframe
+0:31:03 Tab1 FinishNav18
+0:31:03 Tab1 PageLoad
+1:08:23 Tab1 StartNav19 #renderer-script #link
+1:08:23 Tab1 FinishNav19
+1:08:23 Tab1 StartNav20 #renderer-script #auto_subframe
+1:08:23 Tab1 FinishNav20
+1:08:23 Tab1 PageLoad
+1:08:23 Tab1 PageLoad
+1:08:25 Reload
+1:08:25 Tab1 StartNav21 #reload
+1:08:25 Tab1 FinishNav21
+1:08:25 Tab1 StartNav22 #renderer-script #auto_subframe
+1:08:25 Tab1 FinishNav22
+1:08:25 Tab1 PageLoad
+1:08:25 Tab1 PageLoad
+1:19:04 Tab1 StartNav23 #renderer-script #link
+1:19:04 Tab1 FinishNav23
+1:19:04 Tab1 StartNav24 #renderer-script #auto_subframe
+1:19:04 Tab1 FinishNav24
+1:19:04 Tab1 PageLoad
+1:19:04 Tab1 PageLoad
+1:19:06 Reload
+1:19:06 Tab1 StartNav25 #reload
+1:19:06 Tab1 FinishNav25
+1:19:06 Tab1 StartNav26 #renderer-script #auto_subframe
+1:19:06 Tab1 FinishNav26
+1:19:06 Tab1 PageLoad
+1:19:06 Tab1 PageLoad
+1:21:03 Tab1 StartNav27 #renderer-script #link
+1:21:03 Tab1 FinishNav27
+1:21:03 Tab1 StartNav28 #renderer-script #auto_subframe
+1:21:03 Tab1 FinishNav28
+1:21:03 Tab1 PageLoad
+1:21:03 Tab1 PageLoad
+1:21:05 Reload
+1:21:05 Tab1 StartNav29 #reload
+1:21:05 Tab1 FinishNav29
+1:21:06 Tab1 StartNav30 #renderer-script #auto_subframe
+1:21:06 Tab1 FinishNav30
+1:21:06 Tab1 PageLoad
+1:21:06 Tab1 PageLoad
+1:22:12 Tab1 StartNav31 #renderer-user #auto_subframe
+1:22:12 Tab1 FinishNav31
+1:22:12 Tab1 PageLoad
+1:30:00 Widget Closed: TooltipAura
+1:30:01 Widget Closed: 
+1:30:02 Widget Closed: TooltipAura
+1:30:02 Widget Closed: 
+1:36:07 Widget Closed: TooltipAura
+1:36:17 Widget Closed: 
+1:39:13 Widget Closed: TooltipAura
+1:40:18 Widget Closed: TooltipAura
+1:40:19 Widget Closed: TooltipAura
+1:46:20 Widget Closed: TooltipAura
+1:47:14 Tab1 StartNav32 #renderer-user #auto_subframe
+1:47:14 Tab1 FinishNav32
+1:47:14 Tab1 PageLoad
+1:58:36 Tab1 StartNav33 #renderer-script #link
+1:58:36 Tab1 FinishNav33
+1:58:36 Tab1 StartNav34 #renderer-script #auto_subframe
+1:58:36 Tab1 FinishNav34
+1:58:36 Tab1 PageLoad
+1:58:36 Tab1 PageLoad
+1:58:39 Reload
+1:58:39 Tab1 StartNav35 #reload
+1:58:39 Tab1 FinishNav35
+1:58:39 Tab1 StartNav36 #renderer-script #auto_subframe
+1:58:39 Tab1 FinishNav36
+1:58:39 Tab1 PageLoad
+1:58:39 Tab1 PageLoad
+2:09:37 Tab1 StartNav37 #renderer-script #link
+2:09:37 Tab1 FinishNav37
+2:09:37 Tab1 StartNav38 #renderer-script #auto_subframe
+2:09:37 Tab1 FinishNav38
+2:09:37 Tab1 PageLoad
+2:09:38 Tab1 PageLoad
+2:09:39 Reload
+2:09:39 Tab1 StartNav39 #reload
+2:09:39 Tab1 FinishNav39
+2:09:39 Tab1 StartNav40 #renderer-script #auto_subframe
+2:09:39 Tab1 FinishNav40
+2:09:39 Tab1 PageLoad
+2:09:39 Tab1 PageLoad
+2:10:14 Widget Closed: MenuHost
+2:13:07 Tab1 StartNav41 #renderer-script #link
+2:13:07 Tab1 FinishNav41
+2:13:07 Tab1 StartNav42 #renderer-script #auto_subframe
+2:13:07 Tab1 FinishNav42
+2:13:07 Tab1 PageLoad
+2:13:07 Tab1 PageLoad
+2:13:22 Widget Closed: MenuHost
+2:17:29 Microsoft.Shutdown.OnWindowClosing
+0:00:00 Startup
+0:00:00 Microsoft.DeleteProfileHelper.CleanUpEphemeralProfiles
+0:00:00 Microsoft.DeleteProfileHelper.CleanUpDeletedProfiles
 0:00:00 Microsoft.BrowserList.AddBrowser
 0:00:00 Browser1 Insert active Tab1 at 0
 0:00:00 Tab1 StartNav1 #auto_toplevel
@@ -9,145 +119,38 @@
 0:00:00 Tab1 FinishNav3
 0:00:00 Tab1 PageLoad
 0:00:00 Tab1 PageLoad
-0:00:00 Tab1 StartNav4 #renderer-script #link
-0:00:00 Tab1 FinishNav4
-0:00:00 Tab1 StartNav5 #renderer-script #auto_subframe
-0:00:00 Tab1 FinishNav5
+0:01:40 Reload
+0:01:40 Tab1 StartNav4 #reload
+0:01:40 Tab1 FinishNav4
+0:01:40 Tab1 StartNav5 #renderer-script #auto_subframe
+0:01:40 Tab1 FinishNav5
+0:01:40 Tab1 PageLoad
+0:01:40 Tab1 PageLoad
+0:02:32 Reload
+0:02:32 Tab1 StartNav6 #reload
+0:02:32 Tab1 FinishNav6
+0:02:32 Tab1 StartNav7 #renderer-script #auto_subframe
+0:02:32 Tab1 FinishNav7
+0:02:32 Tab1 PageLoad
+0:02:32 Tab1 PageLoad
+0:03:37 Microsoft.Shutdown.OnWindowClosing
+0:00:00 Startup
+0:00:00 Microsoft.DeleteProfileHelper.CleanUpEphemeralProfiles
+0:00:00 Microsoft.DeleteProfileHelper.CleanUpDeletedProfiles
+0:00:00 Microsoft.BrowserList.AddBrowser
+0:00:00 Browser1 Insert active Tab1 at 0
+0:00:00 Tab1 StartNav1 #auto_toplevel
+0:00:00 Tab1 StartNav2 #typed
+0:00:00 Tab1 FinishNav1
+0:00:00 Tab1 PageLoad
+0:00:00 Tab1 FinishNav2
+0:00:00 Tab1 StartNav3 #renderer-script #auto_subframe
+0:00:00 Tab1 FinishNav3
 0:00:00 Tab1 PageLoad
 0:00:00 Tab1 PageLoad
-0:00:06 Tab1 StartNav6 #renderer-user #auto_subframe
-0:00:06 Tab1 FinishNav6
-0:00:06 Tab1 PageLoad
-0:00:09 Widget Closed: TooltipAura
-0:04:11 Tab1 StartNav7 #renderer-script #link
-0:04:11 Tab1 FinishNav7
-0:04:11 Tab1 StartNav8 #renderer-script #auto_subframe
-0:04:11 Tab1 FinishNav8
-0:04:11 Tab1 PageLoad
-0:04:11 Tab1 PageLoad
-0:04:15 Tab1 StartNav9 #renderer-user #auto_subframe
-0:04:15 Tab1 FinishNav9
-0:04:15 Tab1 PageLoad
-0:04:24 Widget Closed: TooltipAura
+0:00:22 Widget Closed: 
+0:00:28 Widget Closed: 
+0:00:30 Widget Closed: 
+0:00:46 Widget Closed: 
+0:01:49 Widget Closed: 
 0:04:26 Microsoft.Shutdown.OnWindowClosing
-0:00:00 Startup
-0:00:00 Microsoft.DeleteProfileHelper.CleanUpEphemeralProfiles
-0:00:00 Microsoft.DeleteProfileHelper.CleanUpDeletedProfiles
-0:00:00 Microsoft.BrowserList.AddBrowser
-0:00:00 Browser1 Insert active Tab1 at 0
-0:00:00 Tab1 StartNav1 #auto_toplevel
-0:00:00 Tab1 StartNav2 #typed
-0:00:00 Tab1 FinishNav1
-0:00:00 Tab1 PageLoad
-0:00:00 Tab1 FinishNav2
-0:00:00 Tab1 StartNav3 #renderer-script #auto_subframe
-0:00:00 Tab1 FinishNav3
-0:00:00 Tab1 PageLoad
-0:00:00 Tab1 PageLoad
-0:00:07 Tab1 StartNav4 #renderer-user #auto_subframe
-0:00:07 Tab1 FinishNav4
-0:00:07 Tab1 PageLoad
-0:00:10 Widget Closed: TooltipAura
-0:00:13 Widget Closed: TooltipAura
-0:00:15 Widget Closed: TooltipAura
-0:00:17 Tab1 StartNav5 #renderer-user #auto_subframe
-0:00:49 Tab1 FinishNav5
-0:00:49 Tab1 PageLoad
-0:00:56 Tab1 StartNav6 #renderer-user #auto_subframe
-0:00:56 Tab1 FinishNav6
-0:00:56 Tab1 PageLoad
-0:00:59 Widget Closed: TooltipAura
-0:01:00 Widget Closed: TooltipAura
-0:02:04 Widget Closed: TooltipAura
-0:02:09 Widget Closed: 
-0:03:15 Widget Closed: TooltipAura
-0:03:18 Widget Closed: TooltipAura
-0:03:19 Widget Closed: TooltipAura
-0:03:52 Widget Closed: TooltipAura
-0:04:43 Tab1 StartNav7 #renderer-user #auto_subframe
-0:04:43 Tab1 FinishNav7
-0:04:43 Tab1 PageLoad
-0:14:02 Tab1 StartNav8 #renderer-script #link
-0:14:02 Tab1 FinishNav8
-0:14:02 Tab1 StartNav9 #renderer-script #auto_subframe
-0:14:02 Tab1 FinishNav9
-0:14:02 Tab1 PageLoad
-0:14:02 Tab1 PageLoad
-0:14:04 Microsoft.Shutdown.OnWindowClosing
-0:00:00 Startup
-0:00:00 Microsoft.DeleteProfileHelper.CleanUpEphemeralProfiles
-0:00:00 Microsoft.DeleteProfileHelper.CleanUpDeletedProfiles
-0:00:00 Microsoft.BrowserList.AddBrowser
-0:00:00 Browser1 Insert active Tab1 at 0
-0:00:00 Tab1 StartNav1 #auto_toplevel
-0:00:00 Tab1 StartNav2 #typed
-0:00:00 Tab1 FinishNav1
-0:00:00 Tab1 PageLoad
-0:00:00 Tab1 FinishNav2
-0:00:00 Tab1 StartNav3 #renderer-script #auto_subframe
-0:00:00 Tab1 FinishNav3
-0:00:00 Tab1 PageLoad
-0:00:00 Tab1 PageLoad
-0:00:23 Widget Closed: 
-0:08:23 Tab1 StartNav4 #renderer-script #link
-0:08:23 Tab1 FinishNav4
-0:08:23 Tab1 StartNav5 #renderer-script #auto_subframe
-0:08:23 Tab1 FinishNav5
-0:08:23 Tab1 PageLoad
-0:08:23 Tab1 PageLoad
-0:08:28 Tab1 StartNav6 #renderer-user #auto_subframe
-0:08:28 Tab1 FinishNav6
-0:08:28 Tab1 PageLoad
-0:09:19 Tab1 StartNav7 #renderer-user #auto_subframe
-0:09:19 Tab1 FinishNav7
-0:09:19 Tab1 PageLoad
-0:09:26 Tab1 StartNav8 #renderer-user #auto_subframe
-0:09:26 Tab1 FinishNav8
-0:09:26 Tab1 PageLoad
-0:10:16 Widget Closed: MenuHost
-0:10:16 DevTools_InspectElement
-0:10:16 DevTools_InspectRenderer
-0:10:16 Microsoft.NewBrowser_DevTools
-0:10:16 Microsoft.BrowserList.AddBrowser
-0:10:16 Browser2 Insert active Tab2 at 0
-0:10:16 Tab2 FinishNav9
-0:10:16 Tab2 PageLoad
-0:10:16 Microsoft.DevTools_NotECCohort
-0:10:16 Microsoft.DevTools_NotECCohort
-0:10:18 Microsoft.DevTools_NotECCohort
-0:10:26 Widget Closed: TooltipAura
-0:10:32 Widget Closed: TooltipAura
-0:10:32 Widget Closed: 
-0:12:30 Widget Closed: TooltipAura
-0:12:44 Widget Closed: TooltipAura
-0:13:57 Tab1 StartNav10 #renderer-script #link
-0:13:57 Tab1 FinishNav10
-0:13:57 Tab1 StartNav11 #renderer-script #auto_subframe
-0:13:57 Tab1 FinishNav11
-0:13:57 Tab1 PageLoad
-0:13:57 Tab1 PageLoad
-0:14:05 Tab1 StartNav12 #renderer-user #auto_subframe
-0:14:05 Tab1 FinishNav12
-0:14:05 Tab1 PageLoad
-0:14:15 Tab1 StartNav13 #renderer-user #auto_subframe
-0:14:15 Tab1 FinishNav13
-0:14:15 Tab1 PageLoad
-0:14:20 Tab1 StartNav14 #renderer-user #auto_subframe
-0:14:20 Tab1 FinishNav14
-0:14:20 Tab1 PageLoad
-0:22:18 Tab1 StartNav15 #renderer-script #link
-0:22:18 Tab1 FinishNav15
-0:22:18 Tab1 StartNav16 #renderer-script #auto_subframe
-0:22:18 Tab1 FinishNav16
-0:22:18 Tab1 PageLoad
-0:22:18 Tab1 PageLoad
-0:22:25 Tab1 StartNav17 #renderer-user #auto_subframe
-0:22:25 Tab1 FinishNav17
-0:22:25 Tab1 PageLoad
-0:22:30 Widget Closed: TooltipAura
-0:22:37 Tab1 StartNav18 #renderer-user #auto_subframe
-0:22:37 Tab1 FinishNav18
-0:22:37 Tab1 PageLoad
-0:22:41 Tab1 StartNav19 #renderer-user #auto_subframe
-0:22:41 Tab1 FinishNav19
-0:22:41 Tab1 PageLoad

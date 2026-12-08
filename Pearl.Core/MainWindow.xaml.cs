@@ -17,6 +17,7 @@ public partial class MainWindow : Window
     private TorrentEngine? _torrentEngine;
     private DispatcherTimer? _statsTimer;
     private CancellationTokenSource? _playCts;
+    private System.Threading.Tasks.Task _activePlayTask = System.Threading.Tasks.Task.CompletedTask;
 
      private bool _isFullscreen;
     private WindowState _prevWindowState = WindowState.Normal;
@@ -30,6 +31,23 @@ public partial class MainWindow : Window
     {
         Timeout = TimeSpan.FromSeconds(5)
     };
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    private void ApplyDarkTitleBar()
+    {
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        // Enable Windows 10/11 Dark Mode title bar (turns white text/buttons light)
+        int useDarkMode = 1;
+        DwmSetWindowAttribute(hwnd, 20, ref useDarkMode, sizeof(int));
+
+        // Windows 11: Set exact title bar caption color (0x00BBGGRR -> pure black or #0B0D14)
+        int captionColor = 0x001D1614;
+        DwmSetWindowAttribute(hwnd, 35, ref captionColor, sizeof(int));
+    }
      private void ToggleFullscreen()
     {
         if (!_isFullscreen)
@@ -67,10 +85,20 @@ public partial class MainWindow : Window
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
+        ApplyDarkTitleBar();
+
         try
         {
             await WebUI.EnsureCoreWebView2Async();
             WebUI.CoreWebView2.NewWindowRequested += (_, args) => args.Handled = true;
+            WebUI.CoreWebView2.NavigationStarting += (_, args) =>
+            {
+                if (!args.Uri.StartsWith("http://127.0.0.1:5173") && !args.Uri.StartsWith("https://pearl.local"))
+                {
+                    args.Cancel = true;
+                }
+            };
+            
             WebUI.CoreWebView2.WebMessageReceived += WebUI_WebMessageReceived;
 
             string wwwrootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot");
@@ -94,7 +122,8 @@ public partial class MainWindow : Window
                 "--http-user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
                 "--network-caching=500",
                 "--http-reconnect",
-                "--avcodec-threads=0"
+                "--avcodec-threads=0",
+                "--aout=directsound"
             );
 
 
@@ -177,7 +206,17 @@ public partial class MainWindow : Window
 
         switch (action)
         {
-            case "PLAY_STREAM":
+             case "PLAY_STREAM":
+                _playCts?.Cancel();
+                try { await _activePlayTask; } catch { }
+
+                int season = root.TryGetProperty("season", out var sProp) && sProp.ValueKind == JsonValueKind.Number
+                    ? sProp.GetInt32()
+                    : 1;
+                int episode = root.TryGetProperty("episode", out var eProp) && eProp.ValueKind == JsonValueKind.Number
+                    ? eProp.GetInt32()
+                    : 1;
+
                 if (root.TryGetProperty("uris", out var urisProp) && urisProp.ValueKind == JsonValueKind.Array)
                 {
                     var uriList = System.Linq.Enumerable.ToList(
@@ -186,13 +225,14 @@ public partial class MainWindow : Window
                             s => !string.IsNullOrWhiteSpace(s)
                         )
                     );
-                    await StartPlaybackAsync(uriList);
+                    _activePlayTask = StartPlaybackAsync(uriList, season, episode);
                 }
                 else
                 {
                     var uri = root.GetProperty("uri").GetString() ?? "";
-                    await StartPlaybackAsync(new[] { uri });
+                    _activePlayTask = StartPlaybackAsync(new[] { uri }, season, episode);
                 }
+                await _activePlayTask;
                 break;
 
             case "PAUSE_STREAM":
@@ -266,16 +306,50 @@ public partial class MainWindow : Window
             case "SET_VOLUME":
                 if (_mediaPlayer != null && root.TryGetProperty("volume", out var volProp))
                 {
-                    _currentVolume = Math.Clamp((int)Math.Round(volProp.GetDouble()), 0, 100);
+                    double rawVol = volProp.ValueKind == JsonValueKind.Number
+                        ? volProp.GetDouble()
+                        : double.TryParse(volProp.GetString(), out var parsed) ? parsed : 100;
+
+                    _currentVolume = Math.Clamp((int)Math.Round(rawVol), 0, 100);
                     _mediaPlayer.Mute = _currentVolume == 0;
                     _mediaPlayer.Volume = _currentVolume;
                 }
                 break;
 
+              case "POST_URL":
+                var postReqId = root.GetProperty("requestId").GetString();
+                var postUrl = root.GetProperty("url").GetString() ?? "";
+                var postBody = root.GetProperty("body").GetString() ?? "";
+                _ = System.Threading.Tasks.Task.Run(async () =>
+                {
+                    try
+                    {
+                        using var content = new System.Net.Http.StringContent(postBody, System.Text.Encoding.UTF8, "application/json");
+                        using var resp = await _http.PostAsync(postUrl, content);
+                        var respText = await resp.Content.ReadAsStringAsync();
+                        Dispatcher.Invoke(() =>
+                        {
+                            var reply = JsonSerializer.Serialize(new { type = "FETCH_RESULT", requestId = postReqId, ok = resp.IsSuccessStatusCode, body = respText });
+                            WebUI.CoreWebView2?.PostWebMessageAsJson(reply);
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        Dispatcher.Invoke(() =>
+                        {
+                            var reply = JsonSerializer.Serialize(new { type = "FETCH_RESULT", requestId = postReqId, ok = false, error = ex.Message });
+                            WebUI.CoreWebView2?.PostWebMessageAsJson(reply);
+                        });
+                    }
+                });
+                break;
         }
     }
 
-    private async System.Threading.Tasks.Task StartPlaybackAsync(System.Collections.Generic.IReadOnlyList<string> uris)
+        private async System.Threading.Tasks.Task StartPlaybackAsync(
+        System.Collections.Generic.IReadOnlyList<string> uris,
+        int season = 1,
+        int episode = 1)
     {
         if (_libVLC == null || _mediaPlayer == null || _torrentEngine == null || uris.Count == 0) return;
 
@@ -286,26 +360,22 @@ public partial class MainWindow : Window
         _currentMedia?.Dispose();
         _currentMedia = null;
 
-        _statsTimer?.Start();
-
-        // Show native VideoView & make WebView2 transparent for the floating HUD
         VideoPlayerView.Visibility = Visibility.Visible;
         WebUI.DefaultBackgroundColor = System.Drawing.Color.Transparent;
+        _statsTimer?.Start();
 
         try
         {
-            _currentMedia?.Dispose();
-
             string primaryUri = uris[0];
 
             if (uris.Count > 1 && primaryUri.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase))
             {
-                Stream stream = await _torrentEngine.StartMagnetStreamAsync(primaryUri, ct: _playCts.Token);
+                Stream stream = await _torrentEngine.StartBestMagnetStreamAsync(uris, season, episode, _playCts.Token);
                 _currentMedia = new Media(_libVLC, new StreamMediaInput(stream));
             }
             else if (primaryUri.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase))
             {
-                Stream stream = await _torrentEngine.StartMagnetStreamAsync(primaryUri, ct: _playCts.Token);
+                Stream stream = await _torrentEngine.StartMagnetStreamAsync(primaryUri, season, episode, _playCts.Token);
                 _currentMedia = new Media(_libVLC, new StreamMediaInput(stream));
             }
             else if (primaryUri.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) || primaryUri.Contains(".mp4", StringComparison.OrdinalIgnoreCase))
@@ -314,7 +384,6 @@ public partial class MainWindow : Window
             }
             else
             {
-                // Sniff .m3u8 / .mp4 from an embed URL in the background
                 var sniffed = await _sniffer.ExtractAsync(primaryUri, _playCts.Token);
                 _currentMedia = new Media(_libVLC, new Uri(sniffed.MediaUrl));
                 if (!string.IsNullOrEmpty(sniffed.Referer))

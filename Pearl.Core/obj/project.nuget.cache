@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "dgSpecHash": "LECnH+B6eZA=",
+  "dgSpecHash": "uk1vkvcdfL0=",
   "success": true,
-  "projectFilePath": "C:\\Users\\jaivi\\Desktop\\Pirated Media App\\Pearl.Core\\Pearl.Core.csproj",
+  "projectFilePath": "C:\\Users\\jaivi\\OneDrive\\Documents\\GitHub\\ProjectPearl\\Pearl.Core\\Pearl.Core.csproj",
   "expectedPackageFiles": [
     "C:\\Users\\jaivi\\.nuget\\packages\\libvlcsharp\\3.10.2\\libvlcsharp.3.10.2.nupkg.sha512",
     "C:\\Users\\jaivi\\.nuget\\packages\\libvlcsharp.wpf\\3.10.2\\libvlcsharp.wpf.3.10.2.nupkg.sha512",

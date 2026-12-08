@@ -1,17 +1,17 @@
 {
   "format": 1,
   "restore": {
-    "C:\\Users\\jaivi\\Desktop\\Pirated Media App\\Pearl.Core\\Pearl.Core.csproj": {}
+    "C:\\Users\\jaivi\\OneDrive\\Documents\\GitHub\\ProjectPearl\\Pearl.Core\\Pearl.Core.csproj": {}
   },
   "projects": {
-    "C:\\Users\\jaivi\\Desktop\\Pirated Media App\\Pearl.Core\\Pearl.Core.csproj": {
+    "C:\\Users\\jaivi\\OneDrive\\Documents\\GitHub\\ProjectPearl\\Pearl.Core\\Pearl.Core.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "C:\\Users\\jaivi\\Desktop\\Pirated Media App\\Pearl.Core\\Pearl.Core.csproj",
+        "projectUniqueName": "C:\\Users\\jaivi\\OneDrive\\Documents\\GitHub\\ProjectPearl\\Pearl.Core\\Pearl.Core.csproj",
         "projectName": "Pearl",
-        "projectPath": "C:\\Users\\jaivi\\Desktop\\Pirated Media App\\Pearl.Core\\Pearl.Core.csproj",
+        "projectPath": "C:\\Users\\jaivi\\OneDrive\\Documents\\GitHub\\ProjectPearl\\Pearl.Core\\Pearl.Core.csproj",
         "packagesPath": "C:\\Users\\jaivi\\.nuget\\packages\\",
-        "outputPath": "C:\\Users\\jaivi\\Desktop\\Pirated Media App\\Pearl.Core\\obj\\",
+        "outputPath": "C:\\Users\\jaivi\\OneDrive\\Documents\\GitHub\\ProjectPearl\\Pearl.Core\\obj\\",
         "projectStyle": "PackageReference",
         "configFilePaths": [
           "C:\\Users\\jaivi\\AppData\\Roaming\\NuGet\\NuGet.Config",

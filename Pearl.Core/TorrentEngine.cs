@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using MonoTorrent;
@@ -11,40 +12,30 @@ namespace Pearl.Core;
 
 public class TorrentEngine : IAsyncDisposable
 {
-    // ---- tuning ----
-    private const int MaxRaceCandidates = 3;
-    private static readonly TimeSpan RaceTimeout = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan MetadataTimeout = TimeSpan.FromSeconds(45);
-    // Keep prebuffering off: cancelling a prebuffering CreateStreamAsync can leave a
-    // half-registered stream inside MonoTorrent's StreamProvider (see OpenVideoStreamAsync).
-    private const bool PrebufferStream = false;
-
-    // Stop the torrent (no more uploading) as soon as the selected video is fully downloaded.
-    private const bool StopSeedingWhenComplete = true;
-    private bool _seedingStopped;
-
     private readonly ClientEngine _engine;
     private readonly string _cacheDir;
-    private readonly SemaphoreSlim _startLock = new(1, 1);
-
+    private readonly SemaphoreSlim _opLock = new(1, 1);
     private TorrentManager? _activeManager;
     private Stream? _activeVideoStream;
     private string? _activeInfoHash;
+    private bool _stoppedSeeding;
 
-    // Full announce URLs only. Dead or malformed trackers just burn timeouts.
     private static readonly string[] FallbackTrackers =
     {
         "udp://tracker.opentrackr.org:1337/announce",
         "udp://open.stealth.si:80/announce",
         "udp://tracker.torrent.eu.org:451/announce",
-        "udp://exodus.desync.com:6969/announce",
-        "udp://tracker.openbittorrent.com:6969/announce",
-        "http://tracker.opentrackr.org:1337/announce",
+        "udp://tracker.bittor.pw:1337/announce",
+        "udp://public.popcorn-tracker.org:6969/announce",
+        "udp://tracker.dler.org:6969/announce",
+        "udp://https://desync.com",
+        "http://opentrackr.org",
+        "udp://https://openbittorrent.com",
+        "udp://tracker.cyberia.is:6969/announce",
+        "udp://tracker.moeking.me:6969/announce",
         "udp://explodie.org:6969/announce",
-        "udp://tracker.dler.org:6969/announce"
+        "http://tracker.wf"
     };
-
-    private sealed record Contender(TorrentManager Manager, string Hash);
 
     public event Action<string, int, double>? StatsUpdated;
 
@@ -67,341 +58,289 @@ public class TorrentEngine : IAsyncDisposable
         _engine = new ClientEngine(settings);
     }
 
-    // ------------------------------------------------------------------
-    // Public API
-    // ------------------------------------------------------------------
-
-    /// <param name="fileIndex">
-    /// Index of the episode inside the torrent (Torrentio's "fileIdx"). Required for season packs
-    /// and anime batches; when null the largest video file is used.
-    /// </param>
-    public async Task<Stream> StartMagnetStreamAsync(
-        string magnetUri, int? fileIndex = null, CancellationToken ct = default)
+    public async Task<Stream> StartMagnetStreamAsync(string magnetUri, int season = 1, int episode = 1, CancellationToken ct = default)
     {
-        await _startLock.WaitAsync(ct);
+        await _opLock.WaitAsync(ct);
         try
         {
-            var (boosted, infoHash) = BuildBoostedMagnet(magnetUri);
-
-            if (_activeManager != null && _activeInfoHash == infoHash)
-            {
-                // Same torrent: keep it running and just reopen the stream.
-                if (_activeVideoStream != null)
-                {
-                    await _activeVideoStream.DisposeAsync();
-                    _activeVideoStream = null;
-                }
-            }
-            else
-            {
-                await StopCurrentAsync();
-
-                _activeManager = await _engine.AddStreamingAsync(boosted, _cacheDir, NewTorrentSettings(150));
-                _activeInfoHash = infoHash;
-                await _activeManager.StartAsync(); // StartAsync already announces to trackers and DHT
-            }
-
-            await EnsureMetadataAsync(_activeManager, ct);
-            return await OpenVideoStreamAsync(_activeManager, fileIndex, ct);
+            return await StartSingleInternalAsync(magnetUri, season, episode, ct);
         }
         finally
         {
-            _startLock.Release();
+            _opLock.Release();
         }
     }
 
-    /// <summary>
-    /// Races up to three magnets and streams whichever one is actually receiving data first.
-    /// </summary>
-    public async Task<Stream> StartBestMagnetStreamAsync(
-        IEnumerable<string> magnetUris, int? fileIndex = null, CancellationToken ct = default)
+    public async Task<Stream> StartBestMagnetStreamAsync(IEnumerable<string> magnetUris, int season = 1, int episode = 1, CancellationToken ct = default)
     {
-        var candidates = magnetUris
-            .Where(u => u.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase))
-            .Distinct()
-            .Take(MaxRaceCandidates)
-            .ToList();
-
-        if (candidates.Count == 0)
-            throw new ArgumentException(
-                "No magnet links supplied. Direct (debrid) HTTP URLs don't need the torrent engine - " +
-                "play them straight in the player.", nameof(magnetUris));
-
-        if (candidates.Count == 1)
-            return await StartMagnetStreamAsync(candidates[0], fileIndex, ct);
-
-        await _startLock.WaitAsync(ct);
+        await _opLock.WaitAsync(ct);
         try
         {
-            await StopCurrentAsync();
+            var uniqueCandidates = new List<(string Uri, MagnetLink Magnet, string Hash)>();
+            var seenHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var uri in magnetUris.Where(u => u.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase)))
+            {
+                var parsed = MagnetLink.Parse(uri);
+                string hash = parsed.InfoHashes.V1OrV2.ToHex();
+                if (seenHashes.Add(hash))
+                {
+                    uniqueCandidates.Add((uri, parsed, hash));
+                    if (uniqueCandidates.Count == 3) break;
+                }
+            }
+
+            if (uniqueCandidates.Count == 0)
+                throw new ArgumentException("No valid magnet links provided.");
+
+            if (uniqueCandidates.Count == 1)
+                return await StartSingleInternalAsync(uniqueCandidates[0].Uri, season, episode, ct);
+
+            await StopInternalAsync();
 
             using var raceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            raceCts.CancelAfter(RaceTimeout);
+            var contenders = new List<(TorrentManager Manager, string Hash)>();
 
-            // Split the connection budget so the contenders don't starve each other.
-            int perTorrentConnections = Math.Max(30, 150 / candidates.Count);
-            var contenders = new List<Contender>();
+            var torrentSettings = new TorrentSettingsBuilder
+            {
+                MaximumConnections = 120,
+                MaximumDownloadRate = 0,
+                MaximumUploadRate = 1,
+                AllowInitialSeeding = false
+            }.ToSettings();
 
             try
             {
-                foreach (var uri in candidates)
+                foreach (var item in uniqueCandidates)
                 {
-                    var (boosted, hash) = BuildBoostedMagnet(uri);
-                    var manager = await _engine.AddStreamingAsync(
-                        boosted, _cacheDir, NewTorrentSettings(perTorrentConnections));
+                    var trackers = (item.Magnet.AnnounceUrls ?? Array.Empty<string>())
+                        .Concat(FallbackTrackers)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    var boosted = new MagnetLink(item.Magnet.InfoHashes.V1OrV2, item.Magnet.Name, trackers);
+                    var manager = await _engine.AddStreamingAsync(boosted, _cacheDir, torrentSettings);
                     await manager.StartAsync();
-                    contenders.Add(new Contender(manager, hash));
+                    _ = manager.TrackerManager.AnnounceAsync(raceCts.Token);
+                    _ = manager.DhtAnnounceAsync();
+                    contenders.Add((manager, item.Hash));
                 }
 
-                // First contender with metadata AND bytes flowing wins. Failures and timeouts don't.
-                var pending = contenders
-                    .Select(c => WarmUpAsync(c, raceCts.Token))
-                    .ToList();
-
-                Contender? winner = null;
-                while (pending.Count > 0 && winner is null)
+                var winnerTask = await Task.WhenAny(contenders.Select(async c =>
                 {
-                    var finished = await Task.WhenAny(pending);
-                    pending.Remove(finished);
-                    var (contender, ok) = await finished;
-                    if (ok) winner = contender;
+                    if (!c.Manager.HasMetadata)
+                        await c.Manager.WaitForMetadataAsync(raceCts.Token);
+
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    while (c.Manager.Monitor.DownloadRate == 0 && sw.Elapsed.TotalSeconds < 12 && !raceCts.Token.IsCancellationRequested)
+                    {
+                        await Task.Delay(250, raceCts.Token);
+                    }
+
+                    return c;
+                }));
+
+                var winner = await winnerTask;
+                raceCts.Cancel();
+
+                foreach (var loser in contenders.Where(c => c.Manager != winner.Manager))
+                {
+                    await loser.Manager.StopAsync();
+                    await _engine.RemoveAsync(loser.Manager, RemoveMode.CacheDataAndDownloadedData);
                 }
-
-                ct.ThrowIfCancellationRequested();
-
-                // Nobody had bytes flowing in time: fall back to any torrent that at least has metadata.
-                winner ??= contenders.FirstOrDefault(c => c.Manager.HasMetadata);
-
-                if (winner is null)
-                    throw new TimeoutException(
-                        "None of the torrents found peers in time. Try another release.");
-
-                raceCts.Cancel(); // stops the remaining warm-ups
-
-                // Clean up the losers in the background so playback isn't delayed by tracker "stopped" announces.
-                var losers = contenders.Where(c => c.Manager != winner.Manager).ToList();
-                _ = Task.Run(() => RemoveManagersAsync(losers.Select(l => l.Manager)));
 
                 _activeManager = winner.Manager;
                 _activeInfoHash = winner.Hash;
+
+                var videoFile = SelectVideoFile(_activeManager.Files, season, episode);
+
+                foreach (var file in _activeManager.Files)
+                {
+                    await _activeManager.SetFilePriorityAsync(file, file == videoFile ? Priority.Immediate : Priority.DoNotDownload);
+                }
+
+                _activeVideoStream = await _activeManager.StreamProvider!.CreateStreamAsync(videoFile, prebuffer: false, ct);
+                return _activeVideoStream;
             }
             catch
             {
-                // Something failed or was cancelled before we picked a winner: don't leak the managers.
-                if (_activeManager == null)
-                    _ = Task.Run(() => RemoveManagersAsync(contenders.Select(c => c.Manager)));
+                raceCts.Cancel();
+                await StopInternalAsync();
                 throw;
             }
-
-            await EnsureMetadataAsync(_activeManager, ct);
-            return await OpenVideoStreamAsync(_activeManager, fileIndex, ct);
         }
         finally
         {
-            _startLock.Release();
+            _opLock.Release();
         }
     }
 
-    public void PollStats()
+    private async Task<Stream> StartSingleInternalAsync(string magnetUri, int season, int episode, CancellationToken ct)
     {
-        var manager = _activeManager;
-        if (manager == null) return;
+        await StopInternalAsync();
 
-        // PartialProgress only counts files that aren't DoNotDownload, i.e. the video we chose.
-        if (StopSeedingWhenComplete && !_seedingStopped && manager.HasMetadata && manager.PartialProgress >= 100)
-        {
-            _seedingStopped = true;
-            _ = StopSeedingAsync(manager);
-        }
-
-        double mbPerSec = manager.Monitor.DownloadRate / (1024.0 * 1024.0);
-        string speedText = $"{mbPerSec:F1} MB/s ({manager.State})";
-        int peers = manager.Peers.Available;
-        double progress = Math.Round(manager.Progress, 1);
-
-        StatsUpdated?.Invoke(speedText, peers, progress);
-    }
-
-    public async Task StopCurrentAsync()
-    {
-        if (_activeVideoStream != null)
-        {
-            await _activeVideoStream.DisposeAsync();
-            _activeVideoStream = null;
-        }
-
-        if (_activeManager != null)
-        {
-            var manager = _activeManager;
-            _activeManager = null;
-            _activeInfoHash = null;
-            _seedingStopped = false;
-
-            await manager.StopAsync();
-            await _engine.RemoveAsync(manager, RemoveMode.CacheDataAndDownloadedData);
-        }
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        await StopCurrentAsync();
-        _engine.Dispose();
-        _startLock.Dispose();
-    }
-
-    // ------------------------------------------------------------------
-    // Internals
-    // ------------------------------------------------------------------
-
-    private static TorrentSettings NewTorrentSettings(int maxConnections) =>
-        new TorrentSettingsBuilder
-        {
-            MaximumConnections = maxConnections,
-            MaximumDownloadRate = 0
-        }.ToSettings();
-
-    private static (MagnetLink Magnet, string Hash) BuildBoostedMagnet(string magnetUri)
-    {
         var parsed = MagnetLink.Parse(magnetUri);
+        _activeInfoHash = parsed.InfoHashes.V1OrV2.ToHex();
 
-        var trackers = (parsed.AnnounceUrls ?? Array.Empty<string>())
+        var allTrackers = (parsed.AnnounceUrls ?? Array.Empty<string>())
             .Concat(FallbackTrackers)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var boosted = new MagnetLink(parsed.InfoHashes.V1OrV2, parsed.Name, trackers);
-        return (boosted, parsed.InfoHashes.V1OrV2.ToHex());
+        var boostedMagnet = new MagnetLink(parsed.InfoHashes.V1OrV2, parsed.Name, allTrackers);
+
+        var torrentSettings = new TorrentSettingsBuilder
+        {
+            MaximumConnections = 120,
+            MaximumDownloadRate = 0,
+            MaximumUploadRate = 1,
+            AllowInitialSeeding = false
+        }.ToSettings();
+
+        _activeManager = await _engine.AddStreamingAsync(boostedMagnet, _cacheDir, torrentSettings);
+        await _activeManager.StartAsync();
+
+        _ = _activeManager.TrackerManager.AnnounceAsync(ct);
+        _ = _activeManager.DhtAnnounceAsync();
+
+        if (!_activeManager.HasMetadata)
+        {
+            await _activeManager.WaitForMetadataAsync(ct);
+        }
+
+        var videoFile = SelectVideoFile(_activeManager.Files, season, episode);
+
+        foreach (var file in _activeManager.Files)
+        {
+            var priority = file == videoFile ? Priority.Immediate : Priority.DoNotDownload;
+            await _activeManager.SetFilePriorityAsync(file, priority);
+        }
+
+        _activeVideoStream = await _activeManager.StreamProvider!.CreateStreamAsync(videoFile, prebuffer: false, ct);
+        return _activeVideoStream;
     }
 
-    // Waits for metadata with an upper bound so a dead torrent can't hang the caller forever.
-    private static async Task EnsureMetadataAsync(TorrentManager manager, CancellationToken ct)
+     private static ITorrentManagerFile SelectVideoFile(IList<ITorrentManagerFile> files, int season, int episode)
     {
-        if (manager.HasMetadata) return;
+        var videoFiles = files.Where(f => IsVideoFile(f.Path)).ToList();
+        if (videoFiles.Count == 0)
+            return files.OrderByDescending(f => f.Length).First();
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(MetadataTimeout);
-        try
+        if (videoFiles.Count == 1)
+            return videoFiles[0];
+
+        // 1. Exclude movie/special/extra folders or filenames inside multi-folder batch packs
+        var nonExtras = videoFiles
+            .Where(f => !Regex.IsMatch(f.Path, @"\b(movie|movies|film|special|specials|ova|ona|nced|ncop|extra|extras)\b", RegexOptions.IgnoreCase))
+            .ToList();
+        var pool = nonExtras.Count > 0 ? nonExtras : videoFiles;
+
+        // 2. For multi-episode packs (5+ files), filter out theatrical movies (> 2.2x median episode size)
+        if (pool.Count >= 5)
         {
-            await manager.WaitForMetadataAsync(cts.Token);
+            var sortedSizes = pool.Select(f => f.Length).OrderBy(l => l).ToList();
+            long medianSize = sortedSizes[sortedSizes.Count / 2];
+            var standardSized = pool.Where(f => f.Length <= medianSize * 2.2).ToList();
+            if (standardSized.Count > 0)
+                pool = standardSized;
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+
+        // 3. Match 1-to-4 digit episode numbers (e.g., S01E02, 1x02, E02, - 0002, [0002])
+        var patterns = new[]
         {
-            throw new TimeoutException("Timed out waiting for torrent metadata (no peers found).");
+            $@"S0*{season}\s*E0*{episode}(?!\d)",
+            $@"\b{season}x0*{episode}(?!\d)",
+            $@"(?:^|[\s._\-\[\(])(?:E|EP|Episode)\s*0*{episode}(?!\d)",
+            $@"\s-\s0*{episode}(?:v\d)?(?:[\s._\-\[\(]|$)",
+            $@"\[0*{episode}(?:v\d)?\]",
+            $@"(?:^|[\s._\-\[\(])0*{episode}(?:v\d)?(?:[\s._\-\]\)]|$)"
+        };
+
+        foreach (var pattern in patterns)
+        {
+            var match = pool
+                .Where(f => Regex.IsMatch(
+                    Path.GetFileNameWithoutExtension(f.Path),
+                    pattern,
+                    RegexOptions.IgnoreCase))
+                .OrderByDescending(f => f.Length)
+                .FirstOrDefault();
+
+            if (match != null)
+                return match;
         }
+
+        // 4. Fallback: sort remaining standard-sized episodes alphabetically and pick the Nth episode
+        var ordered = pool.OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase).ToList();
+        if (episode >= 1 && episode <= ordered.Count)
+            return ordered[episode - 1];
+
+        return pool.OrderByDescending(f => f.Length).First();
     }
 
-    // Completes with ok=true only once metadata is known and data is actually arriving.
-    private static async Task<(Contender Contender, bool Ok)> WarmUpAsync(Contender c, CancellationToken ct)
+    public void PollStats()
     {
-        try
-        {
-            if (!c.Manager.HasMetadata)
-                await c.Manager.WaitForMetadataAsync(ct);
+        if (_activeManager == null) return;
 
-            while (c.Manager.Monitor.DownloadRate == 0)
-                await Task.Delay(250, ct);
+        double progress = Math.Round(_activeManager.Progress, 1);
 
-            return (c, true);
-        }
-        catch (OperationCanceledException)
+        if (!_stoppedSeeding && (_activeManager.State == TorrentState.Seeding || progress >= 100.0))
         {
-            return (c, false);
-        }
-        catch
-        {
-            return (c, false);
-        }
-    }
-
-    // Stops all peer traffic (and with it, uploading) but leaves the downloaded data on disk, so the
-    // current stream and any replay of the same torrent keep reading from the cache directory.
-    private static async Task StopSeedingAsync(TorrentManager manager)
-    {
-        try
-        {
-            await manager.StopAsync();
-        }
-        catch
-        {
-            // Best effort; StopCurrentAsync will stop and remove it later anyway.
-        }
-    }
-
-    private async Task RemoveManagersAsync(IEnumerable<TorrentManager> managers)
-    {
-        foreach (var manager in managers)
-        {
-            try
+            _stoppedSeeding = true;
+            var managerToStop = _activeManager;
+            _ = Task.Run(async () =>
             {
-                await manager.StopAsync();
-                await _engine.RemoveAsync(manager, RemoveMode.CacheDataAndDownloadedData);
-            }
-            catch
-            {
-                // Best-effort cleanup; nothing useful to do if a loser fails to stop.
-            }
-        }
-    }
-
-    private async Task<Stream> OpenVideoStreamAsync(
-        TorrentManager manager, int? fileIndex, CancellationToken ct)
-    {
-        var videoFile = PickVideoFile(manager, fileIndex);
-
-        // Only the chosen file should download. The streaming piece picker handles ordering.
-        foreach (var file in manager.Files)
-        {
-            if (file != videoFile)
-                await manager.SetFilePriorityAsync(file, Priority.DoNotDownload);
+                try { await managerToStop.StopAsync(); } catch { }
+            });
         }
 
-        // Never leave a previous stream open: dispose it before creating the new one.
-        if (_activeVideoStream != null)
-        {
-            await _activeVideoStream.DisposeAsync();
-            _activeVideoStream = null;
-        }
-
-        try
-        {
-            _activeVideoStream = await CreateVideoStreamAsync(manager, videoFile, ct);
-            return _activeVideoStream;
-        }
-        catch
-        {
-            // A cancelled or failed CreateStreamAsync can leave a half-created stream registered in
-            // MonoTorrent's StreamProvider. We never got a reference to it, so we can't dispose it, and
-            // every later call would throw "must dispose the previous stream". Tearing the torrent down
-            // is the only reliable reset; the next play simply adds it again.
-            await StopCurrentAsync();
-            throw;
-        }
-    }
-
-    private static ITorrentManagerFile PickVideoFile(TorrentManager manager, int? fileIndex)
-    {
-        // Packs and batches: Torrentio tells us exactly which file is the requested episode.
-        if (fileIndex is int idx && idx >= 0 && idx < manager.Files.Count)
-            return manager.Files[idx];
-
-        return manager.Files
-                   .Where(f => IsVideoFile(f.Path))
-                   .OrderByDescending(f => f.Length)
-                   .FirstOrDefault()
-               ?? manager.Files.OrderByDescending(f => f.Length).First();
-    }
-
-    // One CreateStreamAsync call per stream. Never retry on the same provider after a cancelled or
-    // timed-out attempt: the first attempt may already be registered, and the retry would throw.
-    private static async Task<Stream> CreateVideoStreamAsync(
-        TorrentManager manager, ITorrentManagerFile file, CancellationToken ct)
-    {
-        return await manager.StreamProvider!.CreateStreamAsync(file, PrebufferStream, ct);
-    }
-
-    private static bool IsVideoFile(string path)
-    {
-        var ext = Path.GetExtension(path).ToLowerInvariant();
-        return ext is ".mkv" or ".mp4" or ".avi" or ".webm" or ".mov";
-    }
+        double mbPerSec = _activeManager.Monitor.DownloadRate / (1024.0 * 1024.0);
+        string stateLabel = _stoppedSeeding ? "Buffered 100%" : _activeManager.State.ToString();
+        string speedText = $"{mbPerSec:F1} MB/s ({stateLabel})";
+        int peers = _stoppedSeeding ? 0 : _activeManager.Peers.Available;
+        StatsUpdated?.Invoke(speedText, peers, progress);
+}
+public async Task StopCurrentAsync()
+{
+await _opLock.WaitAsync();
+try
+{
+await StopInternalAsync();
+}
+finally
+{
+_opLock.Release();
+}
+}
+private async Task StopInternalAsync()
+{
+if (_activeVideoStream != null)
+{
+try { await _activeVideoStream.DisposeAsync(); } catch { }
+_activeVideoStream = null;
+}
+_activeManager = null;
+_activeInfoHash = null;
+_stoppedSeeding = false;
+foreach (var manager in _engine.Torrents.ToList())
+{
+try
+{
+await manager.StopAsync();
+await _engine.RemoveAsync(manager, RemoveMode.CacheDataAndDownloadedData);
+}
+catch { }
+}
+}
+private static bool IsVideoFile(string path)
+{
+var ext = Path.GetExtension(path).ToLowerInvariant();
+return ext is ".mkv" or ".mp4" or ".avi" or ".webm" or ".mov";
+}
+public async ValueTask DisposeAsync()
+{
+await StopCurrentAsync();
+_engine.Dispose();
+_opLock.Dispose();
+}
 }
