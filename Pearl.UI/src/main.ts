@@ -1,6 +1,19 @@
 import './style.css';
 import { type MediaCategory, type MediaItem, type StreamingSource } from './data';
-import { fetchTrendingAnime, fetchTrendingMovies, fetchTrendingTV, fetchCategoryMovies, fetchCategoryTV, fetchCategoryAnime, fetchSportsEvents, searchAllCatalog, fetchSeasonEpisodes, fetchTvSeasons, type EpisodeInfo } from './api';
+import {
+  fetchTrendingAnime,
+  fetchTrendingMovies,
+  fetchTrendingTV,
+  fetchCategoryMovies,
+  fetchCategoryTV,
+  fetchCategoryAnime,
+  fetchSportsEvents,
+  fetchLiveTV,
+  searchAllCatalog,
+  fetchSeasonEpisodes,
+  fetchTvSeasons,
+  type EpisodeInfo
+} from './api';
 import { deleteSource, getEmbedStreams, getOutOfBoxStreams, getSavedSources, saveSource } from './stream';
 
 const origError = console.error;
@@ -8,7 +21,6 @@ console.error = (...args: unknown[]) => {
   origError(...args);
   sendToHost({ action: 'LOG', level: 'ERROR', message: args.map(String).join(' ') });
 };
-
 
 function sendToHost(payload: Record<string, unknown>) {
   const webview = (window as any).chrome?.webview;
@@ -29,6 +41,7 @@ let moviesCache: MediaItem[] = [];
 let tvCache: MediaItem[] = [];
 let animeCache: MediaItem[] = [];
 let sportsCache: MediaItem[] = [];
+let liveTvCache: MediaItem[] = [];
 
 const heroBanner = document.getElementById('hero-banner')!;
 const carouselsContainer = document.getElementById('carousels-container')!;
@@ -118,7 +131,6 @@ carouselsContainer.addEventListener(
   true
 );
 
-
 function renderHero(item: MediaItem) {
   if (!item) return;
   heroBanner.style.backgroundImage = `url('${item.backdrop}')`;
@@ -191,12 +203,15 @@ async function refreshCatalogView() {
   }
 
   if (activeCategory === 'all') {
-    renderSections([
-      { title: 'Trending Movies', items: moviesCache },
-      { title: 'Popular Anime (Live AniList)', items: animeCache },
-      { title: 'Top TV Shows', items: tvCache },
-      { title: 'Live & Replay Sports', items: sportsCache }
-    ], true);
+    renderSections(
+      [
+        { title: 'Trending Movies', items: moviesCache },
+        { title: 'Popular Anime (Live AniList)', items: animeCache },
+        { title: 'Top TV Shows', items: tvCache },
+        { title: 'Live & Replay Sports', items: sportsCache }
+      ],
+      true
+    );
   } else if (activeCategory === 'movie') {
     if (moviesCache.length > 0) renderSections([{ title: `Movies (${moviesCache.length})`, items: moviesCache }], true);
     const fullMovies = await fetchCategoryMovies();
@@ -220,20 +235,21 @@ async function refreshCatalogView() {
     }
   } else if (activeCategory === 'sports') {
     renderSections([{ title: 'Live & Replay Sports', items: sportsCache }], true);
+  } else if (activeCategory === 'livetv') {
+    if (liveTvCache.length > 0) {
+      renderSections([{ title: `Live TV (${liveTvCache.length})`, items: liveTvCache }], true);
+    } else {
+      carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">Loading Live TV channels...</p>`;
+    }
+    const liveItems = await fetchLiveTV();
+    if (activeCategory === 'livetv' && liveItems.length > 0) {
+      liveTvCache = liveItems;
+      renderSections([{ title: `Live TV (${liveItems.length})`, items: liveItems }], true);
+    } else if (activeCategory === 'livetv' && liveTvCache.length === 0) {
+      carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">No Live TV channels available.</p>`;
+    }
   }
 }
-
-// ---------------------------------------------------------------------------
-// In src/main.ts:
-//  1. Change the './api' import to also pull in the new helpers:
-//       import {
-//         fetchTrendingAnime, fetchTrendingMovies, fetchTrendingTV, fetchSportsEvents,
-//         searchAllCatalog, fetchSeasonEpisodes, fetchTvSeasons, type EpisodeInfo
-//       } from './api';
-//  2. Replace the whole existing `openDetailModal` function with everything below.
-//  3. At the top of openSourcesModal(), add `modalSession++;` so a late episode load
-//     can't touch the Sources modal.
-// ---------------------------------------------------------------------------
 
 // Bumped every time the modal body is rebuilt, so late async results from an old modal are dropped.
 let modalSession = 0;
@@ -259,7 +275,7 @@ function createEpisodeCard(
   img.loading = 'lazy';
   img.src = ep.thumbnail || fallbackImg;
   img.onerror = () => {
-    img.onerror = null; // avoid a loop if the fallback fails too
+    img.onerror = null;
     if (fallbackImg) img.src = fallbackImg;
   };
 
@@ -326,7 +342,14 @@ async function openDetailModal(item: MediaItem) {
         <div class="episode-grid" id="episode-grid"><p class="episode-status">Loading episodes...</p></div>`
           : ''
       }
-      <h3 style="margin-top: 20px; font-size: 1rem;">Available Streams</h3>
+      <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 20px; gap: 10px; flex-wrap: wrap;">
+        <h3 style="font-size: 1rem; margin: 0;">Available Streams</h3>
+        <div id="stream-filter-bar" style="display: flex; gap: 6px;">
+          <button type="button" class="pill active" data-stream-filter="all">All</button>
+          <button type="button" class="pill" data-stream-filter="http">⚡ Direct / Embed</button>
+          <button type="button" class="pill" data-stream-filter="torrent">🧲 Torrents</button>
+        </div>
+      </div>
       <div class="stream-list" id="modal-stream-list">
         <p style="color: var(--text-muted); font-size: 0.9rem;">Finding streams...</p>
       </div>
@@ -340,12 +363,27 @@ async function openDetailModal(item: MediaItem) {
   const episodeGrid = document.getElementById('episode-grid');
   const seasonSelect = document.getElementById('season-select') as HTMLSelectElement | null;
 
+  const filterBar = document.getElementById('stream-filter-bar');
+  let streamFilter: 'all' | 'http' | 'torrent' = 'all';
+
+  const applyStreamFilter = (streams: StreamingSource[]) => {
+    if (streamFilter === 'http') {
+      return streams.filter((s) => !s.magnetOrURL.toLowerCase().startsWith('magnet:?'));
+    }
+    if (streamFilter === 'torrent') {
+      return streams.filter((s) => s.magnetOrURL.toLowerCase().startsWith('magnet:?'));
+    }
+    return streams;
+  };
+
   let loadGeneration = 0;
   let episodeGeneration = 0;
+  let lastLoadedEpisodeKey = '';
   const isStale = (gen: number) => gen !== loadGeneration || session !== modalSession;
 
   const loadStreamsForSelection = async () => {
     const gen = ++loadGeneration;
+    lastLoadedEpisodeKey = `${selectedSeason}:${selectedEpisode}`;
     streamList.innerHTML = `<p style="color: var(--text-muted); font-size: 0.9rem;">Finding streams...</p>`;
 
     const displayItem: MediaItem & { selectedSeason?: number; selectedEpisode?: number } = isSeries
@@ -368,14 +406,28 @@ async function openDetailModal(item: MediaItem) {
         .sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0))
         .map((s) => s.magnetOrURL);
 
+      if (backupMagnets.length > 0) {
+        sendToHost({ action: 'PREFETCH_STREAMS', uris: backupMagnets.slice(0, 3) });
+      }
+
+      const visibleStreams = applyStreamFilter(streams);
       streamList.innerHTML = '';
-      streams.forEach((stream) => {
+
+      if (visibleStreams.length === 0) {
+        streamList.innerHTML = `<p style="color: var(--text-muted); font-size: 0.9rem;">No streams match this filter.</p>`;
+        return;
+      }
+
+      visibleStreams.forEach((stream) => {
+        const isHttp = !stream.magnetOrURL.toLowerCase().startsWith('magnet:?');
         const row = document.createElement('div');
         row.className = 'stream-item';
         row.innerHTML = `
           <div>
             <div style="font-weight: 600; font-size: 0.92rem;">${stream.label}</div>
-            <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 3px;">Size: ${stream.size} • Seeders: ${stream.seeders}</div>
+            <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 3px;">
+              ${isHttp ? 'Instant HTTP / Embed' : `Size: ${stream.size} • Seeders: ${stream.seeders}`}
+            </div>
           </div>
           <div class="stream-badges">
             <span class="pill quality">${stream.quality}</span>
@@ -389,7 +441,8 @@ async function openDetailModal(item: MediaItem) {
       });
     };
 
-    const embedStreams = getEmbedStreams(item, selectedSeason, selectedEpisode);
+    const embedStreams = await getEmbedStreams(item, selectedSeason, selectedEpisode);
+    if (isStale(gen)) return;
     if (embedStreams.length > 0) {
       renderStreamRows(embedStreams);
     }
@@ -406,6 +459,14 @@ async function openDetailModal(item: MediaItem) {
     renderStreamRows(allStreams);
   };
 
+  filterBar?.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest('button[data-stream-filter]') as HTMLButtonElement | null;
+    if (!btn) return;
+    streamFilter = (btn.dataset.streamFilter as 'all' | 'http' | 'torrent') || 'all';
+    filterBar.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn));
+    loadStreamsForSelection();
+  });
+
   // ---- episode cards (TV and anime) ----
   const markActiveEpisode = () => {
     episodeGrid?.querySelectorAll<HTMLElement>('.episode-card').forEach((card) => {
@@ -416,6 +477,7 @@ async function openDetailModal(item: MediaItem) {
   const selectEpisode = (ep: EpisodeInfo) => {
     selectedSeason = ep.season;
     selectedEpisode = ep.episode;
+    lastLoadedEpisodeKey = `${selectedSeason}:${selectedEpisode}`;
     markActiveEpisode();
     loadStreamsForSelection();
   };
@@ -441,6 +503,7 @@ async function openDetailModal(item: MediaItem) {
 
   const loadEpisodes = async () => {
     const gen = ++episodeGeneration;
+    lastLoadedEpisodeKey = '';
     if (episodeGrid) episodeGrid.innerHTML = `<p class="episode-status">Loading episodes...</p>`;
 
     const episodes = await fetchSeasonEpisodes(item, selectedSeason);
@@ -451,7 +514,11 @@ async function openDetailModal(item: MediaItem) {
       streamList.innerHTML = '';
       return;
     }
-    await loadStreamsForSelection();
+
+    const key = `${selectedSeason}:${selectedEpisode}`;
+    if (lastLoadedEpisodeKey !== key) {
+      await loadStreamsForSelection();
+    }
   };
 
   const initSeries = async () => {
@@ -518,7 +585,13 @@ btnPlayerMode?.addEventListener('click', () => {
   );
 });
 
-function startPlayback(item: MediaItem, stream: StreamingSource, backupMagnets: string[] = [], season = 1, episode = 1) {
+function startPlayback(
+  item: MediaItem,
+  stream: StreamingSource,
+  backupMagnets: string[] = [],
+  season = 1,
+  episode = 1
+) {
   currentPlayItem = item;
   currentPlayStream = stream;
   currentBackupMagnets = backupMagnets;
@@ -526,7 +599,13 @@ function startPlayback(item: MediaItem, stream: StreamingSource, backupMagnets: 
   currentPlayEpisode = episode;
 
   const isHttp = /^https?:\/\//i.test(stream.magnetOrURL);
-  if (!isHttp) playerMode = 'native';
+  const isDirectMedia = /\.(m3u8|mp4|webm)(\?|#|$)/i.test(stream.magnetOrURL);
+
+  if (!isHttp || isDirectMedia) {
+    playerMode = 'native';
+  } else {
+    playerMode = 'iframe';
+  }
   updateModeButton(stream);
 
   detailModal.close();
@@ -543,7 +622,6 @@ function startPlayback(item: MediaItem, stream: StreamingSource, backupMagnets: 
     document.body.classList.add('iframe-mode');
     hudStats.textContent = 'IFrame Mode (Chromium)';
 
-     const isDirectMedia = /\.(m3u8|mp4|webm)(\?|#|$)/i.test(stream.magnetOrURL);
     if (isDirectMedia) {
       const hlsCdn = 'https://jsdelivr.net' + '/npm/hls.js@latest';
       embedIframe.removeAttribute('src');
@@ -620,8 +698,6 @@ function stopPlayback() {
   sendToHost({ action: 'STOP_STREAM' });
 }
 
-
-
 function showHudTemporarily() {
   if (playerMode === 'iframe') {
     playerOverlay.classList.add('visible');
@@ -640,7 +716,6 @@ function showHudTemporarily() {
     }
   }, 2500);
 }
-
 
 function formatTime(ms: number): string {
   if (!ms || ms < 0) return '00:00';
@@ -697,50 +772,51 @@ btnPlayPause.addEventListener('click', () => {
 });
 
 (window as any).chrome?.webview?.addEventListener('message', (event: any) => {
-    const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
-    if (data.type === 'STREAM_STATS') {
-    if (bufferingLabel && !playerBuffering?.classList.contains('hidden')) bufferingLabel.textContent = `Buffering • ${data.speed} (${data.peers} peers)`;
-      hudStats.textContent = `${data.speed} • ${data.peers} peers • ${data.progress}%`;
+  const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+  if (data.type === 'STREAM_STATS') {
+    if (bufferingLabel && !playerBuffering?.classList.contains('hidden')) {
+      bufferingLabel.textContent = `Buffering • ${data.speed} (${data.peers} peers)`;
     }
+    hudStats.textContent = `${data.speed} • ${data.peers} peers • ${data.progress}%`;
+  }
 
-    if (data.type === 'INIT_HUD') {
-      hudTitle.textContent = data.title || 'Playing';
-      hudStats.textContent = data.stats || 'Streaming';
-      isPlaying = true;
-      btnPlayPause.textContent = '❚❚';
-      showHudTemporarily();
-    }
+  if (data.type === 'INIT_HUD') {
+    hudTitle.textContent = data.title || 'Playing';
+    hudStats.textContent = data.stats || 'Streaming';
+    isPlaying = true;
+    btnPlayPause.textContent = '❚❚';
+    showHudTemporarily();
+  }
 
-    if (data.type === 'TIME_UPDATE') {
-      setBuffering(false)
-      const pct = data.totalMs > 0 ? (data.currentMs / data.totalMs) * 100 : 0;
-      timelineProgress.style.width = `${pct}%`;
-      timeDisplay.textContent = `${formatTime(data.currentMs)} / ${formatTime(data.totalMs)}`;
-    }
+  if (data.type === 'TIME_UPDATE') {
+    setBuffering(false);
+    const pct = data.totalMs > 0 ? (data.currentMs / data.totalMs) * 100 : 0;
+    timelineProgress.style.width = `${pct}%`;
+    timeDisplay.textContent = `${formatTime(data.currentMs)} / ${formatTime(data.totalMs)}`;
+  }
 
-    if (data.type === 'FULLSCREEN_STATE') {
-      isFullscreen = Boolean(data.isFullscreen);
-      btnFullscreen.textContent = isFullscreen ? '🗗' : '⛶';
-      btnFullscreen.title = isFullscreen ? 'Exit Fullscreen (Esc)' : 'Fullscreen (F)';
-    }
+  if (data.type === 'FULLSCREEN_STATE') {
+    isFullscreen = Boolean(data.isFullscreen);
+    btnFullscreen.textContent = isFullscreen ? '🗗' : '⛶';
+    btnFullscreen.title = isFullscreen ? 'Exit Fullscreen (Esc)' : 'Fullscreen (F)';
+  }
 
-    if (data.type === 'TRACKS_LOADED') {
-      audioSelect.innerHTML = (data.audioTracks || [])
-        .map((t: any) => `<option value="${t.id}" ${t.id === data.currentAudio ? 'selected' : ''}>Audio: ${t.name}</option>`)
-        .join('');
+  if (data.type === 'TRACKS_LOADED') {
+    audioSelect.innerHTML = (data.audioTracks || [])
+      .map((t: any) => `<option value="${t.id}" ${t.id === data.currentAudio ? 'selected' : ''}>Audio: ${t.name}</option>`)
+      .join('');
 
-      subSelect.innerHTML = (data.subTracks || [])
-        .map((t: any) => `<option value="${t.id}" ${t.id === data.currentSub ? 'selected' : ''}>Sub: ${t.name}</option>`)
-        .join('');
+    subSelect.innerHTML = (data.subTracks || [])
+      .map((t: any) => `<option value="${t.id}" ${t.id === data.currentSub ? 'selected' : ''}>Sub: ${t.name}</option>`)
+      .join('');
 
-      applyVolumeUI(true);
-    }
+    applyVolumeUI(true);
+  }
 });
 
 document.getElementById('btn-test-stream')?.addEventListener('click', () => {
   const appleHost = ['devstreaming-cdn', 'apple', 'com'].join('.');
   const testUrl = 'https://' + [appleHost, 'videos', 'streaming', 'examples', 'img_bipbop_adv_example_fmp4', 'master.m3u8'].join('/');
-
 
   startPlayback(
     {
@@ -766,6 +842,7 @@ document.getElementById('btn-test-stream')?.addEventListener('click', () => {
 });
 
 function openSourcesModal() {
+  modalSession++;
   const render = () => {
     const list = getSavedSources();
     modalBody.innerHTML = `
@@ -782,7 +859,9 @@ function openSourcesModal() {
           <button id="btn-add-src" class="btn-primary">Save Source</button>
         </div>
         <div class="stream-list">
-          ${list.map((s: any) => `
+          ${list
+            .map(
+              (s: any) => `
             <div class="stream-item" style="cursor: default;">
               <div>
                 <div style="font-weight: 600;">${s.name}</div>
@@ -790,7 +869,9 @@ function openSourcesModal() {
               </div>
               <button class="hud-btn" data-del="${s.name}">Remove</button>
             </div>
-          `).join('')}
+          `
+            )
+            .join('')}
         </div>
       </div>
     `;
@@ -820,7 +901,6 @@ function openSourcesModal() {
 document.getElementById('btn-sources')?.addEventListener('click', openSourcesModal);
 
 // Fullscreen Toggle
-
 const btnFullscreen = document.getElementById('btn-fullscreen')!;
 let isFullscreen = false;
 
@@ -893,7 +973,6 @@ function setBuffering(active: boolean, text = 'Buffering stream...') {
   playerBuffering.classList.toggle('hidden', !active);
 }
 
-
 // Load Live Catalogs on Startup
 async function init() {
   carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">Loading live catalogs...</p>`;
@@ -910,7 +989,6 @@ const isHudWindow = new URLSearchParams(window.location.search).get('hud') === '
 if (isHudWindow) {
   document.body.classList.add('playing-mode');
   playerOverlay.classList.remove('hidden');
-  showHudTemporarily();
-} else {
-  init();
 }
+
+init();

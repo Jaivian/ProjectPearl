@@ -1,10 +1,15 @@
 import { catalogData, type MediaCategory, type MediaItem } from './data';
+import { getMediaFusionBase } from './stream';
 
 const TMDB_API_KEY = '63f16b494b9c234af1a87fa7c0e488ac';
 const TMDB_BASE = ['https:/', 'api.themoviedb.org', '3'].join('/');
 const TMDB_IMG = ['https:/', 'image.tmdb.org', 't', 'p'].join('/');
 const ANILIST_URL = ['https:/', 'graphql.anilist.co'].join('/');
-const SPORTS_BASE = 'https://' + ['thesportsdb.com', 'api', 'v1', 'json', '123'].join('/');
+
+const CATALOG_TIMEOUT = 6000;
+const CARD_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+const LIVETV_CHANNELS_TTL = 30 * 60 * 1000;
+const LIVETV_MAX_PAGES = 4;
 
 const pendingRequests = new Map<string, { resolve: (text: string) => void; reject: (err: Error) => void }>();
 
@@ -77,270 +82,393 @@ function nativePostJson(url: string, bodyObj: unknown): Promise<any> {
   });
 }
 
+function withDeadline<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('timeout')), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      }
+    );
+  });
+}
+
+// ---------- Card cache + in-flight deduplication ----------
+const cardCache = new Map<string, { at: number; data: MediaItem[] }>();
+const inflightCards = new Map<string, Promise<MediaItem[]>>();
+
+function getCachedCards(key: string, ttl = CARD_CACHE_TTL): MediaItem[] | null {
+  const hit = cardCache.get(key);
+  if (hit && Date.now() - hit.at < ttl) return hit.data;
+  return null;
+}
+
+function setCachedCards(key: string, data: MediaItem[]): void {
+  if (data.length > 0) {
+    cardCache.set(key, { at: Date.now(), data });
+  }
+}
+
+function runDeduped(key: string, fn: () => Promise<MediaItem[]>): Promise<MediaItem[]> {
+  const existing = inflightCards.get(key);
+  if (existing) return existing;
+  const promise = fn().finally(() => {
+    inflightCards.delete(key);
+  });
+  inflightCards.set(key, promise);
+  return promise;
+}
+
+export function clearCardCaches(): void {
+  cardCache.clear();
+  inflightCards.clear();
+  liveChannelsCache.clear();
+}
+
 export async function fetchTrendingMovies(): Promise<MediaItem[]> {
   if (!TMDB_API_KEY.trim()) return catalogData.filter((i) => i.category === 'movie');
+  const cached = getCachedCards('trending:movie');
+  if (cached) return cached;
 
-  try {
-    const key = TMDB_API_KEY.trim();
-    const [p1, p2, p3] = await Promise.all([
-      nativeFetchJson(`${TMDB_BASE}/trending/movie/week?api_key=${key}&page=1`),
-      nativeFetchJson(`${TMDB_BASE}/trending/movie/week?api_key=${key}&page=2`),
-      nativeFetchJson(`${TMDB_BASE}/trending/movie/week?api_key=${key}&page=3`)
-    ]);
+  return runDeduped('trending:movie', async () => {
+    try {
+      const key = TMDB_API_KEY.trim();
+      const settled = await Promise.allSettled([1, 2].map((p) =>
+        withDeadline(nativeFetchJson(`${TMDB_BASE}/trending/movie/week?api_key=${key}&page=${p}`), CATALOG_TIMEOUT)
+      ));
 
-    const raw = [...(p1.results || []), ...(p2.results || []), ...(p3.results || [])];
-    const seen = new Set<number>();
+      const raw = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value?.results || [] : []));
+      const seen = new Set<number>();
 
-    return raw
-      .filter((m: any) => m?.id && !seen.has(m.id) && seen.add(m.id))
-      .map((m: any) => ({
-        id: `tmdb-movie-${m.id}`,
-        title: m.title,
-        category: 'movie' as MediaCategory,
-        year: m.release_date ? Number(m.release_date.slice(0, 4)) : 2026,
-        rating: m.vote_average ? m.vote_average.toFixed(1) : 'N/A',
-        backdrop: m.backdrop_path ? `${TMDB_IMG}/w1280${m.backdrop_path}` : '',
-        poster: m.poster_path ? `${TMDB_IMG}/w500${m.poster_path}` : '',
-        overview: m.overview || 'No description available.',
-        streams: []
-      }));
-  } catch (err) {
-    console.error('TMDB Movies failed:', err);
-    return catalogData.filter((i) => i.category === 'movie');
-  }
-}
-
-export async function fetchTrendingTV(): Promise<MediaItem[]> {
-  if (!TMDB_API_KEY.trim()) return catalogData.filter((i) => i.category === 'tv');
-
-  try {
-    const key = TMDB_API_KEY.trim();
-    const [p1, p2, p3] = await Promise.all([
-      nativeFetchJson(`${TMDB_BASE}/trending/tv/week?api_key=${key}&page=1`),
-      nativeFetchJson(`${TMDB_BASE}/trending/tv/week?api_key=${key}&page=2`),
-      nativeFetchJson(`${TMDB_BASE}/trending/tv/week?api_key=${key}&page=3`)
-    ]);
-
-    const raw = [...(p1.results || []), ...(p2.results || []), ...(p3.results || [])];
-    const seen = new Set<number>();
-
-    return raw
-      .filter((t: any) => t?.id && !seen.has(t.id) && seen.add(t.id))
-      .map((t: any) => ({
-        id: `tmdb-tv-${t.id}`,
-        title: t.name,
-        category: 'tv' as MediaCategory,
-        year: t.first_air_date ? Number(t.first_air_date.slice(0, 4)) : 2026,
-        rating: t.vote_average ? t.vote_average.toFixed(1) : 'N/A',
-        backdrop: t.backdrop_path ? `${TMDB_IMG}/w1280${t.backdrop_path}` : '',
-        poster: t.poster_path ? `${TMDB_IMG}/w500${t.poster_path}` : '',
-        overview: t.overview || 'No description available.',
-        streams: []
-      }));
-  } catch (err) {
-    console.error('TMDB TV failed:', err);
-    return catalogData.filter((i) => i.category === 'tv');
-  }
-}
-
-export async function fetchSportsEvents(): Promise<MediaItem[]> {
-  try {
-    // Fetches recent/upcoming events across major leagues (e.g. NBA 4387, NFL 4391, F1 4370, EPL 4328)
-    const leagues = ['4387', '4391', '4370', '4328'];
-    const responses = await Promise.all(
-      leagues.map((id) => nativeFetchJson(`${SPORTS_BASE}/eventspastleague.php?id=${id}`))
-    );
-
-    const events = responses.flatMap((r) => (r.events || []).slice(0, 4));
-    if (events.length === 0) return catalogData.filter((i) => i.category === 'sports');
-
-    return events.map((ev: any) => ({
-      id: `sports-${ev.idEvent}`,
-      title: ev.strEvent || 'Sports Event',
-      category: 'sports' as MediaCategory,
-      year: ev.dateEvent ? Number(ev.dateEvent.slice(0, 4)) : 2026,
-      rating: ev.strLeague || 'SPORTS',
-      backdrop: ev.strThumb || ev.strBanner || 'https://unsplash.com',
-      poster: ev.strThumb || ev.strSquare || 'https://unsplash.com',
-      overview: ev.strDescriptionEN || `${ev.strLeague} • ${ev.dateEvent || ''} ${ev.strVenue ? `at ${ev.strVenue}` : ''}`,
-      streams: []
-    }));
-  } catch (err) {
-    console.error('Sports fetch failed:', err);
-    return catalogData.filter((i) => i.category === 'sports');
-  }
-}
-
-export async function fetchTrendingAnime(): Promise<MediaItem[]> {
-  const query = `
-    query {
-      Page(page: 1, perPage: 50) {
-        media(type: ANIME, sort: TRENDING_DESC) {
-          id
-          title { english romaji }
-          seasonYear
-          averageScore
-          bannerImage
-          coverImage { extraLarge }
-          description(asHtml: false)
-        }
-      }
-    }
-  `;
-
-  try {
-    const json = await nativePostJson(ANILIST_URL, { query });
-    const list = json?.data?.Page?.media || [];
-
-    return list.map((a: any) => ({
-      id: `anilist-${a.id}`,
-      title: a.title.english || a.title.romaji,
-      category: 'anime' as MediaCategory,
-      year: a.seasonYear || 2026,
-      rating: a.averageScore ? (a.averageScore / 10).toFixed(1) : 'N/A',
-      backdrop: a.bannerImage || a.coverImage.extraLarge,
-      poster: a.coverImage.extraLarge,
-      overview: (a.description || '').replace(/<[^>]*>?/gm, ''),
-      streams: []
-    }));
-  } catch (err) {
-    console.error('AniList trending failed:', err);
-    return catalogData.filter((i) => i.category === 'anime');
-  }
-}
-
-const categoryCache = new Map<string, MediaItem[]>();
-
-export async function fetchCategoryMovies(): Promise<MediaItem[]> {
-  if (categoryCache.has('movie')) return categoryCache.get('movie')!;
-  if (!TMDB_API_KEY.trim()) return catalogData.filter((i) => i.category === 'movie');
-
-  try {
-    const key = TMDB_API_KEY.trim();
-    const pages = await Promise.all(
-      [1, 2, 3, 4, 5, 6].map((p) =>
-        nativeFetchJson(`${TMDB_BASE}/movie/popular?api_key=${key}&page=${p}`)
-      )
-    );
-    const seen = new Set<number>();
-    const items: MediaItem[] = [];
-
-    for (const page of pages) {
-      for (const m of page.results || []) {
-        if (!m?.id || seen.has(m.id)) continue;
-        seen.add(m.id);
-        items.push({
+      const items = raw
+        .filter((m: any) => m?.id && !seen.has(m.id) && seen.add(m.id))
+        .map((m: any) => ({
           id: `tmdb-movie-${m.id}`,
           title: m.title,
-          category: 'movie',
+          category: 'movie' as MediaCategory,
           year: m.release_date ? Number(m.release_date.slice(0, 4)) : 2026,
           rating: m.vote_average ? m.vote_average.toFixed(1) : 'N/A',
           backdrop: m.backdrop_path ? `${TMDB_IMG}/w1280${m.backdrop_path}` : '',
           poster: m.poster_path ? `${TMDB_IMG}/w500${m.poster_path}` : '',
           overview: m.overview || 'No description available.',
           streams: []
-        });
-      }
-    }
+        }));
 
-    if (items.length > 0) categoryCache.set('movie', items);
-    return items;
-  } catch (err) {
-    console.error('Category movies failed:', err);
-    return catalogData.filter((i) => i.category === 'movie');
-  }
+      if (items.length === 0) return catalogData.filter((i) => i.category === 'movie');
+      setCachedCards('trending:movie', items);
+      return items;
+    } catch (err) {
+      console.error('TMDB Movies failed:', err);
+      return catalogData.filter((i) => i.category === 'movie');
+    }
+  });
 }
 
-export async function fetchCategoryTV(): Promise<MediaItem[]> {
-  if (categoryCache.has('tv')) return categoryCache.get('tv')!;
+export async function fetchTrendingTV(): Promise<MediaItem[]> {
   if (!TMDB_API_KEY.trim()) return catalogData.filter((i) => i.category === 'tv');
+  const cached = getCachedCards('trending:tv');
+  if (cached) return cached;
 
-  try {
-    const key = TMDB_API_KEY.trim();
-    const pages = await Promise.all(
-      [1, 2, 3, 4, 5, 6].map((p) =>
-        nativeFetchJson(`${TMDB_BASE}/tv/popular?api_key=${key}&page=${p}`)
-      )
-    );
-    const seen = new Set<number>();
-    const items: MediaItem[] = [];
+  return runDeduped('trending:tv', async () => {
+    try {
+      const key = TMDB_API_KEY.trim();
+      const settled = await Promise.allSettled([1, 2].map((p) =>
+        withDeadline(nativeFetchJson(`${TMDB_BASE}/trending/tv/week?api_key=${key}&page=${p}`), CATALOG_TIMEOUT)
+      ));
 
-    for (const page of pages) {
-      for (const t of page.results || []) {
-        if (!t?.id || seen.has(t.id)) continue;
-        seen.add(t.id);
-        items.push({
+      const raw = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value?.results || [] : []));
+      const seen = new Set<number>();
+
+      const items = raw
+        .filter((t: any) => t?.id && !seen.has(t.id) && seen.add(t.id))
+        .map((t: any) => ({
           id: `tmdb-tv-${t.id}`,
           title: t.name,
-          category: 'tv',
+          category: 'tv' as MediaCategory,
           year: t.first_air_date ? Number(t.first_air_date.slice(0, 4)) : 2026,
           rating: t.vote_average ? t.vote_average.toFixed(1) : 'N/A',
           backdrop: t.backdrop_path ? `${TMDB_IMG}/w1280${t.backdrop_path}` : '',
           poster: t.poster_path ? `${TMDB_IMG}/w500${t.poster_path}` : '',
           overview: t.overview || 'No description available.',
           streams: []
-        });
-      }
-    }
+        }));
 
-    if (items.length > 0) categoryCache.set('tv', items);
-    return items;
-  } catch (err) {
-    console.error('Category TV failed:', err);
-    return catalogData.filter((i) => i.category === 'tv');
-  }
+      if (items.length === 0) return catalogData.filter((i) => i.category === 'tv');
+      setCachedCards('trending:tv', items);
+      return items;
+    } catch (err) {
+      console.error('TMDB TV failed:', err);
+      return catalogData.filter((i) => i.category === 'tv');
+    }
+  });
+}
+
+export const SPORTS_MF_PREFIX = 'mfsports-';
+
+export async function fetchSportsEvents(): Promise<MediaItem[]> {
+  const base = getMediaFusionBase();
+  if (!base) return catalogData.filter((i) => i.category === 'sports');
+
+  const cacheKey = `sports:${base}`;
+  const cached = getCachedCards(cacheKey);
+  if (cached) return cached;
+
+  return runDeduped(cacheKey, async () => {
+    try {
+      const manifest = await withDeadline(nativeFetchJson(`${base}/manifest.json`), CATALOG_TIMEOUT);
+
+      const sportsCatalogs = (manifest?.catalogs || []).filter((c: any) => {
+        if (!c?.id || (Array.isArray(c.extra) && c.extra.some((x: any) => x?.isRequired))) return false;
+        if (c.type === 'events') return true;
+        return /(sport|football|soccer|basketball|nba|nfl|formula|f1|motogp|ufc|mma|boxing|cricket|tennis|rugby|hockey|nhl|mlb|wwe)/i.test(
+          `${c.id} ${c.name || ''}`
+        );
+      });
+
+      const settled = await Promise.allSettled(
+        sportsCatalogs.map(async (cat: any) => {
+          const url = `${base}/catalog/${encodeURIComponent(cat.type)}/${encodeURIComponent(cat.id)}.json`;
+          const data = await withDeadline(nativeFetchJson(url), CATALOG_TIMEOUT);
+          return { cat, metas: Array.isArray(data?.metas) ? data.metas : [] };
+        })
+      );
+
+      const seen = new Set<string>();
+      const items: MediaItem[] = [];
+
+      for (const res of settled) {
+        if (res.status !== 'fulfilled') continue;
+        const { cat, metas } = res.value;
+        for (const m of metas) {
+          if (!m?.id || seen.has(m.id)) continue;
+          seen.add(m.id);
+          items.push({
+            id: `${SPORTS_MF_PREFIX}${cat.type}:${m.id}`,
+            title: m.name || 'Sports Event',
+            category: 'sports',
+            year: m.releaseInfo ? Number(String(m.releaseInfo).slice(0, 4)) || 2026 : 2026,
+            rating: cat.name || 'SPORTS',
+            backdrop: m.background || m.poster || '',
+            poster: m.poster || m.background || '',
+            overview: m.description || cat.name || 'Live & Replay Sports',
+            streams: []
+          });
+        }
+      }
+
+      if (items.length === 0) return catalogData.filter((i) => i.category === 'sports');
+      setCachedCards(cacheKey, items);
+      return items;
+    } catch (err) {
+      console.error('Sports fetch failed:', err);
+      return catalogData.filter((i) => i.category === 'sports');
+    }
+  });
+}
+
+export async function fetchTrendingAnime(): Promise<MediaItem[]> {
+  const cached = getCachedCards('trending:anime');
+  if (cached) return cached;
+
+  return runDeduped('trending:anime', async () => {
+    const query = `
+      query {
+        Page(page: 1, perPage: 40) {
+          media(type: ANIME, sort: TRENDING_DESC) {
+            id
+            idMal
+            title { english romaji }
+            seasonYear
+            averageScore
+            bannerImage
+            coverImage { extraLarge }
+            description(asHtml: false)
+          }
+        }
+      }
+    `;
+
+    try {
+      const json = await withDeadline(nativePostJson(ANILIST_URL, { query }), CATALOG_TIMEOUT);
+      const list = json?.data?.Page?.media || [];
+
+      const items = list.map((a: any) => ({
+        id: `anilist-${a.id}`,
+        malId: a.idMal || undefined,
+        title: a.title.english || a.title.romaji,
+        category: 'anime' as MediaCategory,
+        year: a.seasonYear || 2026,
+        rating: a.averageScore ? (a.averageScore / 10).toFixed(1) : 'N/A',
+        backdrop: a.bannerImage || a.coverImage?.extraLarge || '',
+        poster: a.coverImage?.extraLarge || '',
+        overview: (a.description || '').replace(/<[^>]*>?/gm, ''),
+        streams: []
+      }));
+
+      if (items.length === 0) return catalogData.filter((i) => i.category === 'anime');
+      setCachedCards('trending:anime', items);
+      return items;
+    } catch (err) {
+      console.error('AniList trending failed:', err);
+      return catalogData.filter((i) => i.category === 'anime');
+    }
+  });
+}
+
+export async function fetchCategoryMovies(): Promise<MediaItem[]> {
+  const cached = getCachedCards('cat:movie');
+  if (cached) return cached;
+  if (!TMDB_API_KEY.trim()) return catalogData.filter((i) => i.category === 'movie');
+
+  return runDeduped('cat:movie', async () => {
+    try {
+      const key = TMDB_API_KEY.trim();
+      const settled = await Promise.allSettled(
+        [1, 2, 3].map((p) =>
+          withDeadline(nativeFetchJson(`${TMDB_BASE}/movie/popular?api_key=${key}&page=${p}`), CATALOG_TIMEOUT)
+        )
+      );
+      const seen = new Set<number>();
+      const items: MediaItem[] = [];
+
+      for (const res of settled) {
+        if (res.status !== 'fulfilled') continue;
+        for (const m of res.value?.results || []) {
+          if (!m?.id || seen.has(m.id)) continue;
+          seen.add(m.id);
+          items.push({
+            id: `tmdb-movie-${m.id}`,
+            title: m.title,
+            category: 'movie',
+            year: m.release_date ? Number(m.release_date.slice(0, 4)) : 2026,
+            rating: m.vote_average ? m.vote_average.toFixed(1) : 'N/A',
+            backdrop: m.backdrop_path ? `${TMDB_IMG}/w1280${m.backdrop_path}` : '',
+            poster: m.poster_path ? `${TMDB_IMG}/w500${m.poster_path}` : '',
+            overview: m.overview || 'No description available.',
+            streams: []
+          });
+        }
+      }
+
+      if (items.length === 0) return catalogData.filter((i) => i.category === 'movie');
+      setCachedCards('cat:movie', items);
+      return items;
+    } catch (err) {
+      console.error('Category movies failed:', err);
+      return catalogData.filter((i) => i.category === 'movie');
+    }
+  });
+}
+
+export async function fetchCategoryTV(): Promise<MediaItem[]> {
+  const cached = getCachedCards('cat:tv');
+  if (cached) return cached;
+  if (!TMDB_API_KEY.trim()) return catalogData.filter((i) => i.category === 'tv');
+
+  return runDeduped('cat:tv', async () => {
+    try {
+      const key = TMDB_API_KEY.trim();
+      const settled = await Promise.allSettled(
+        [1, 2, 3].map((p) =>
+          withDeadline(nativeFetchJson(`${TMDB_BASE}/tv/popular?api_key=${key}&page=${p}`), CATALOG_TIMEOUT)
+        )
+      );
+      const seen = new Set<number>();
+      const items: MediaItem[] = [];
+
+      for (const res of settled) {
+        if (res.status !== 'fulfilled') continue;
+        for (const t of res.value?.results || []) {
+          if (!t?.id || seen.has(t.id)) continue;
+          seen.add(t.id);
+          items.push({
+            id: `tmdb-tv-${t.id}`,
+            title: t.name,
+            category: 'tv',
+            year: t.first_air_date ? Number(t.first_air_date.slice(0, 4)) : 2026,
+            rating: t.vote_average ? t.vote_average.toFixed(1) : 'N/A',
+            backdrop: t.backdrop_path ? `${TMDB_IMG}/w1280${t.backdrop_path}` : '',
+            poster: t.poster_path ? `${TMDB_IMG}/w500${t.poster_path}` : '',
+            overview: t.overview || 'No description available.',
+            streams: []
+          });
+        }
+      }
+
+      if (items.length === 0) return catalogData.filter((i) => i.category === 'tv');
+      setCachedCards('cat:tv', items);
+      return items;
+    } catch (err) {
+      console.error('Category TV failed:', err);
+      return catalogData.filter((i) => i.category === 'tv');
+    }
+  });
 }
 
 export async function fetchCategoryAnime(): Promise<MediaItem[]> {
-  if (categoryCache.has('anime')) return categoryCache.get('anime')!;
+  const cached = getCachedCards('cat:anime');
+  if (cached) return cached;
 
-  const query = `
-    query ($page: Int) {
-      Page(page: $page, perPage: 50) {
-        media(type: ANIME, sort: [TRENDING_DESC, POPULARITY_DESC]) {
-          id
-          title { english romaji }
-          seasonYear
-          averageScore
-          bannerImage
-          coverImage { extraLarge }
-          description(asHtml: false)
+  return runDeduped('cat:anime', async () => {
+    const query = `
+      query ($page: Int) {
+        Page(page: $page, perPage: 50) {
+          media(type: ANIME, sort: [TRENDING_DESC, POPULARITY_DESC]) {
+            id
+            idMal
+            title { english romaji }
+            seasonYear
+            averageScore
+            bannerImage
+            coverImage { extraLarge }
+            description(asHtml: false)
+          }
         }
       }
-    }
-  `;
+    `;
 
-  try {
-    const pages = await Promise.all(
-      [1, 2, 3, 4].map((page) => nativePostJson(ANILIST_URL, { query, variables: { page } }))
-    );
-    const seen = new Set<number>();
-    const items: MediaItem[] = [];
+    try {
+      const settled = await Promise.allSettled(
+        [1, 2].map((page) =>
+          withDeadline(nativePostJson(ANILIST_URL, { query, variables: { page } }), CATALOG_TIMEOUT)
+        )
+      );
+      const seen = new Set<number>();
+      const items: MediaItem[] = [];
 
-    for (const json of pages) {
-      for (const a of json?.data?.Page?.media || []) {
-        if (!a?.id || seen.has(a.id)) continue;
-        seen.add(a.id);
-        items.push({
-          id: `anilist-${a.id}`,
-          title: a.title.english || a.title.romaji,
-          category: 'anime',
-          year: a.seasonYear || 2026,
-          rating: a.averageScore ? (a.averageScore / 10).toFixed(1) : 'N/A',
-          backdrop: a.bannerImage || a.coverImage.extraLarge,
-          poster: a.coverImage.extraLarge,
-          overview: (a.description || '').replace(/<[^>]*>?/gm, ''),
-          streams: []
-        });
+      for (const res of settled) {
+        if (res.status !== 'fulfilled') continue;
+        for (const a of res.value?.data?.Page?.media || []) {
+          if (!a?.id || seen.has(a.id)) continue;
+          seen.add(a.id);
+          items.push({
+            id: `anilist-${a.id}`,
+            malId: a.idMal || undefined,
+            title: a.title.english || a.title.romaji,
+            category: 'anime',
+            year: a.seasonYear || 2026,
+            rating: a.averageScore ? (a.averageScore / 10).toFixed(1) : 'N/A',
+            backdrop: a.bannerImage || a.coverImage?.extraLarge || '',
+            poster: a.coverImage?.extraLarge || '',
+            overview: (a.description || '').replace(/<[^>]*>?/gm, ''),
+            streams: []
+          });
+        }
       }
-    }
 
-    if (items.length > 0) categoryCache.set('anime', items);
-    return items;
-  } catch (err) {
-    console.error('Category anime failed:', err);
-    return catalogData.filter((i) => i.category === 'anime');
-  }
+      if (items.length === 0) return catalogData.filter((i) => i.category === 'anime');
+      setCachedCards('cat:anime', items);
+      return items;
+    } catch (err) {
+      console.error('Category anime failed:', err);
+      return catalogData.filter((i) => i.category === 'anime');
+    }
+  });
 }
 
 export async function fetchImdbId(item: MediaItem): Promise<string | null> {
@@ -361,7 +489,6 @@ export async function fetchImdbId(item: MediaItem): Promise<string | null> {
   return null;
 }
 
-
 export async function searchAllCatalog(query: string): Promise<MediaItem[]> {
   if (!query.trim()) return [];
   const results: MediaItem[] = [];
@@ -371,6 +498,7 @@ export async function searchAllCatalog(query: string): Promise<MediaItem[]> {
       Page(page: 1, perPage: 25) {
         media(type: ANIME, search: $search) {
           id
+          idMal
           title { english romaji }
           seasonYear
           averageScore
@@ -382,64 +510,64 @@ export async function searchAllCatalog(query: string): Promise<MediaItem[]> {
     }
   `;
 
-  try {
-    const aniJson = await nativePostJson(ANILIST_URL, { query: animeQuery, variables: { search: query } });
-    const aniItems = aniJson?.data?.Page?.media || [];
+  const [aniRes, tmdbRes] = await Promise.allSettled([
+    withDeadline(nativePostJson(ANILIST_URL, { query: animeQuery, variables: { search: query } }), CATALOG_TIMEOUT),
+    TMDB_API_KEY.trim()
+      ? withDeadline(
+          nativeFetchJson(`${TMDB_BASE}/search/multi?api_key=${TMDB_API_KEY.trim()}&query=${encodeURIComponent(query)}`),
+          CATALOG_TIMEOUT
+        )
+      : Promise.resolve(null)
+  ]);
 
+  if (aniRes.status === 'fulfilled') {
+    const aniItems = aniRes.value?.data?.Page?.media || [];
     for (const a of aniItems) {
       results.push({
         id: `anilist-${a.id}`,
+        malId: a.idMal || undefined,
         title: a.title.english || a.title.romaji,
         category: 'anime',
         year: a.seasonYear || 2026,
         rating: a.averageScore ? (a.averageScore / 10).toFixed(1) : 'N/A',
-        backdrop: a.bannerImage || a.coverImage.extraLarge,
-        poster: a.coverImage.extraLarge,
+        backdrop: a.bannerImage || a.coverImage?.extraLarge || '',
+        poster: a.coverImage?.extraLarge || '',
         overview: (a.description || '').replace(/<[^>]*>?/gm, ''),
         streams: []
       });
     }
-  } catch (err) {
-    console.error('AniList search failed:', err);
+  } else {
+    console.error('AniList search failed:', aniRes.reason);
   }
 
-  if (TMDB_API_KEY.trim()) {
-    try {
-      const tmdbJson = await nativeFetchJson(`${TMDB_BASE}/search/multi?api_key=${TMDB_API_KEY.trim()}&query=${encodeURIComponent(query)}`);
-      for (const m of (tmdbJson.results || []).slice(0, 20)) {
-        if (m.media_type !== 'movie' && m.media_type !== 'tv') continue;
-        results.push({
-          id: `tmdb-${m.media_type}-${m.id}`,
-          title: m.title || m.name,
-          category: m.media_type,
-          year: Number((m.release_date || m.first_air_date || '2026').slice(0, 4)),
-          rating: m.vote_average ? m.vote_average.toFixed(1) : 'N/A',
-          backdrop: m.backdrop_path ? `${TMDB_IMG}/w1280${m.backdrop_path}` : '',
-          poster: m.poster_path ? `${TMDB_IMG}/w500${m.poster_path}` : '',
-          overview: m.overview || '',
-          streams: []
-        });
-      }
-    } catch (err) {
-      console.error('TMDB search failed:', err);
+  if (tmdbRes.status === 'fulfilled' && tmdbRes.value) {
+    for (const m of (tmdbRes.value.results || []).slice(0, 20)) {
+      if (m.media_type !== 'movie' && m.media_type !== 'tv') continue;
+      results.push({
+        id: `tmdb-${m.media_type}-${m.id}`,
+        title: m.title || m.name,
+        category: m.media_type,
+        year: Number((m.release_date || m.first_air_date || '2026').slice(0, 4)),
+        rating: m.vote_average ? m.vote_average.toFixed(1) : 'N/A',
+        backdrop: m.backdrop_path ? `${TMDB_IMG}/w1280${m.backdrop_path}` : '',
+        poster: m.poster_path ? `${TMDB_IMG}/w500${m.poster_path}` : '',
+        overview: m.overview || '',
+        streams: []
+      });
     }
+  } else if (tmdbRes.status === 'rejected') {
+    console.error('TMDB search failed:', tmdbRes.reason);
   }
 
   return results;
 }
-
-// ---------------------------------------------------------------------------
-// Append this block to the bottom of src/api.ts.
-// It uses TMDB_API_KEY, TMDB_BASE, TMDB_IMG, ANILIST_URL, nativeFetchJson and
-// MediaItem, which already exist in that file.
-// ---------------------------------------------------------------------------
 
 export interface EpisodeInfo {
   season: number;
   episode: number;
   title: string;
   overview: string;
-  thumbnail: string; // '' when the source has no still/thumbnail
+  thumbnail: string;
 }
 
 export interface SeasonInfo {
@@ -546,7 +674,6 @@ async function fetchAnimeEpisodes(item: MediaItem): Promise<EpisodeInfo[]> {
       const minEp = Math.min(...parsedFeed.map((x) => x.num));
       const maxEp = Math.max(...parsedFeed.map((x) => x.num));
 
-      // Continuous numbering on a sequel/part (e.g., Eps 13..25 or 26..37)
       if (isSequelOrSplit && minEp > 1 && maxEp - minEp + 1 <= count + 2) {
         const offset = minEp - 1;
         for (const entry of parsedFeed) {
@@ -555,9 +682,7 @@ async function fetchAnimeEpisodes(item: MediaItem): Promise<EpisodeInfo[]> {
             byNumber.set(localEp, { title: entry.title, thumbnail: entry.thumbnail });
           }
         }
-      }
-      // Season 1 Part 1 only (blocks Season 1 feeds from leaking onto Season 2/3 or Part 2)
-      else if (!isSequelOrSplit && maxEp <= count + 2) {
+      } else if (!isSequelOrSplit && maxEp <= count + 2) {
         for (const entry of parsedFeed) {
           if (entry.num >= 1 && entry.num <= count && !byNumber.has(entry.num)) {
             byNumber.set(entry.num, { title: entry.title, thumbnail: entry.thumbnail });
@@ -566,7 +691,6 @@ async function fetchAnimeEpisodes(item: MediaItem): Promise<EpisodeInfo[]> {
       }
     }
 
-    // Fill missing episode metadata from TMDB using exact season + Part 2 episode offset
     if (byNumber.size < count && TMDB_API_KEY.trim()) {
       const baseTitle = rawTitle
         .replace(/\b(?:Season|S)\s*\d+\b/gi, '')
@@ -575,7 +699,6 @@ async function fetchAnimeEpisodes(item: MediaItem): Promise<EpisodeInfo[]> {
         .replace(/[:\-–]\s*$/, '')
         .trim();
 
-      // If this is Part 2+ of a season, TMDB stores its episodes after the prequel's episodes in the same season
       const tmdbEpOffset = partNum > 1 ? prequelEpisodes : 0;
 
       try {
@@ -621,6 +744,7 @@ async function fetchAnimeEpisodes(item: MediaItem): Promise<EpisodeInfo[]> {
     return numberedEpisodes(1, 12);
   }
 }
+
 /**
  * Episode list for one season. tmdb-tv-* uses /tv/{id}/season/{n}; anilist-* ignores `season`
  * (AniList entries are single seasons). Returns numbered fallback cards when a request fails.
@@ -632,7 +756,7 @@ export async function fetchSeasonEpisodes(item: MediaItem, season = 1): Promise<
 
   let episodes: EpisodeInfo[];
 
- if (item.id.startsWith('anilist-')) {
+  if (item.id.startsWith('anilist-')) {
     try {
       episodes = await fetchAnimeEpisodes(item);
     } catch (err) {
@@ -656,7 +780,7 @@ export async function fetchSeasonEpisodes(item: MediaItem, season = 1): Promise<
       }));
     } catch (err) {
       console.error('TMDB season failed:', err);
-      return numberedEpisodes(season, 12); // not cached, so a retry can succeed
+      return numberedEpisodes(season, 12);
     }
   }
 
@@ -664,4 +788,84 @@ export async function fetchSeasonEpisodes(item: MediaItem, season = 1): Promise<
   return episodes;
 }
 
+export const LIVETV_PREFIX = 'livetv-';
+export const LIVETV_CATEGORY: MediaCategory = 'livetv';
 
+const liveChannelsCache = new Map<string, { at: number; data: MediaItem[] }>();
+
+/**
+ * Fetches Live TV channels (/catalog/tv/...json) and Live Sport Events (/catalog/events/...json)
+ * from the MediaFusion addon configured in stream.ts, returning cached MediaItem[] with category 'livetv'.
+ */
+export async function fetchLiveTV(): Promise<MediaItem[]> {
+  const base = getMediaFusionBase();
+  if (!base) return [];
+
+  const cached = liveChannelsCache.get(base);
+  if (cached && Date.now() - cached.at < LIVETV_CHANNELS_TTL) return cached.data;
+
+  return runDeduped(`livetv:${base}`, async () => {
+    try {
+      const manifest = await withDeadline(nativeFetchJson(`${base}/manifest.json`), CATALOG_TIMEOUT);
+
+      const catalogs: { type: 'tv' | 'events'; id: string }[] = (manifest?.catalogs || [])
+        .filter(
+          (c: any) =>
+            (c?.type === 'tv' || c?.type === 'events') &&
+            typeof c.id === 'string' &&
+            !(Array.isArray(c.extra) && c.extra.some((x: any) => x?.isRequired))
+        )
+        .map((c: any) => ({ type: c.type as 'tv' | 'events', id: c.id }));
+
+      const pageJobs = catalogs.flatMap((cat) =>
+        Array.from({ length: LIVETV_MAX_PAGES }, (_, page) => ({
+          cat,
+          page,
+          skip: page * 25
+        }))
+      );
+
+      const settled = await Promise.allSettled(
+        pageJobs.map(async ({ cat, page, skip }) => {
+          const skipParam = page === 0 ? '' : `/skip=${skip}`;
+          const url = `${base}/catalog/${cat.type}/${encodeURIComponent(cat.id)}${skipParam}.json`;
+          const data = await withDeadline(nativeFetchJson(url), CATALOG_TIMEOUT);
+          return {
+            cat,
+            page,
+            metas: Array.isArray(data?.metas) ? data.metas : []
+          };
+        })
+      );
+
+      const seen = new Set<string>();
+      const items: MediaItem[] = [];
+
+      for (const res of settled) {
+        if (res.status !== 'fulfilled') continue;
+        const { cat, metas } = res.value;
+        for (const m of metas) {
+          if (!m?.id || seen.has(m.id)) continue;
+          seen.add(m.id);
+          items.push({
+            id: `${LIVETV_PREFIX}${m.id}`,
+            title: m.name || (cat.type === 'events' ? 'Live Event' : 'Live Channel'),
+            category: LIVETV_CATEGORY,
+            year: new Date().getFullYear(),
+            rating: 'LIVE',
+            backdrop: m.background || m.poster || m.logo || '',
+            poster: m.poster || m.logo || m.background || '',
+            overview: m.description || (cat.type === 'events' ? 'Live Event' : 'Live TV Channel'),
+            streams: []
+          });
+        }
+      }
+
+      if (items.length > 0) liveChannelsCache.set(base, { at: Date.now(), data: items });
+      return items;
+    } catch (err) {
+      console.error('Live TV / Events fetch failed:', err);
+      return [];
+    }
+  });
+}

@@ -1,5 +1,7 @@
 ﻿using System;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Windows;
@@ -18,19 +20,61 @@ public partial class MainWindow : Window
     private DispatcherTimer? _statsTimer;
     private CancellationTokenSource? _playCts;
     private System.Threading.Tasks.Task _activePlayTask = System.Threading.Tasks.Task.CompletedTask;
+    private EventHandler<EventArgs>? _perfFirstPlayingHandler;
 
-     private bool _isFullscreen;
+    private bool _isFullscreen;
     private WindowState _prevWindowState = WindowState.Normal;
     private WindowStyle _prevWindowStyle = WindowStyle.SingleBorderWindow;
+    private static readonly HttpClient _vidlinkHttp = new();
+
+    private HttpListener? _vidlinkListener;
+    private CancellationTokenSource? _vidlinkListenerCts;
+    private System.Threading.Tasks.Task? _vidlinkListenerTask;
 
     private int _currentVolume = 100;
 
-    
     private readonly StreamSniffer _sniffer = new();
-    private static readonly System.Net.Http.HttpClient _http = new()
+    private static readonly HttpClient _http = new()
     {
         Timeout = TimeSpan.FromSeconds(5)
     };
+
+    private static string EnsureWwwrootExtracted()
+    {
+        // 1. If running in dev or folder mode with wwwroot next to the exe, use it directly
+        string localWwwroot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+        if (File.Exists(Path.Combine(localWwwroot, "index.html")))
+            return localWwwroot;
+
+        // 2. Otherwise extract embedded wwwroot resources to %LocalAppData%\Pearl\wwwroot
+        string appDataWwwroot = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Pearl",
+            "wwwroot"
+        );
+
+        var asm = System.Reflection.Assembly.GetExecutingAssembly();
+        const string prefix = "Pearl.Core.wwwroot.";
+
+        foreach (var resName in asm.GetManifestResourceNames())
+        {
+            if (!resName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+
+            string relative = resName.Substring(prefix.Length);
+            // Convert resource dots back into folder slashes for assets/ subfiles
+            string outPath = relative.StartsWith("assets.", StringComparison.OrdinalIgnoreCase)
+                ? Path.Combine(appDataWwwroot, "assets", relative.Substring("assets.".Length))
+                : Path.Combine(appDataWwwroot, relative);
+
+            Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+            using var stream = asm.GetManifestResourceStream(resName);
+            if (stream == null) continue;
+            using var fs = File.Create(outPath);
+            stream.CopyTo(fs);
+        }
+
+        return appDataWwwroot;
+    }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -48,7 +92,8 @@ public partial class MainWindow : Window
         int captionColor = 0x001D1614;
         DwmSetWindowAttribute(hwnd, 35, ref captionColor, sizeof(int));
     }
-     private void ToggleFullscreen()
+
+    private void ToggleFullscreen()
     {
         if (!_isFullscreen)
         {
@@ -76,6 +121,132 @@ public partial class MainWindow : Window
         WebUI.CoreWebView2?.PostWebMessageAsJson(json);
     }
 
+    private void StartVidlinkProxyListener()
+    {
+        if (_vidlinkListener != null) return;
+
+        try
+        {
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://localhost:8080/");
+            listener.Start();
+
+            _vidlinkListener = listener;
+            _vidlinkListenerCts = new CancellationTokenSource();
+            var ct = _vidlinkListenerCts.Token;
+
+            _vidlinkListenerTask = System.Threading.Tasks.Task.Run(async () =>
+            {
+                while (!ct.IsCancellationRequested && listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try
+                    {
+                        ctx = await listener.GetContextAsync().WaitAsync(ct);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    catch (HttpListenerException)
+                    {
+                        break;
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        break;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    _ = HandleVidlinkRequestAsync(ctx, ct);
+                }
+            }, ct);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[VidLink Proxy] Failed to start on http://localhost:8080/: {ex.Message}");
+        }
+    }
+
+    private static async System.Threading.Tasks.Task HandleVidlinkRequestAsync(
+        HttpListenerContext ctx,
+        CancellationToken ct)
+    {
+        var req = ctx.Request;
+        var resp = ctx.Response;
+
+        try
+        {
+            resp.Headers["Access-Control-Allow-Origin"] = "*";
+            resp.Headers["Access-Control-Allow-Methods"] = "GET, OPTIONS";
+            resp.Headers["Access-Control-Allow-Headers"] = "*";
+
+            if (string.Equals(req.HttpMethod, "OPTIONS", StringComparison.OrdinalIgnoreCase))
+            {
+                resp.StatusCode = 204;
+                resp.Close();
+                return;
+            }
+
+            if (!string.Equals(req.HttpMethod, "GET", StringComparison.OrdinalIgnoreCase))
+            {
+                resp.StatusCode = 405;
+                resp.Close();
+                return;
+            }
+
+            string rawUrl = req.RawUrl ?? "/";
+            if (!rawUrl.StartsWith("/"))
+                rawUrl = "/" + rawUrl;
+
+            using var forwardReq = new HttpRequestMessage(HttpMethod.Get, "https://vidlink.pro" + rawUrl);
+            forwardReq.Headers.Referrer = new Uri("https://vidlink.pro/");
+            forwardReq.Headers.TryAddWithoutValidation("Origin", "https://vidlink.pro");
+
+            using var upstreamResp = await _vidlinkHttp.SendAsync(
+                forwardReq,
+                HttpCompletionOption.ResponseHeadersRead,
+                ct
+            );
+
+            resp.StatusCode = (int)upstreamResp.StatusCode;
+
+            var contentType = upstreamResp.Content.Headers.ContentType?.ToString();
+            if (!string.IsNullOrWhiteSpace(contentType))
+            {
+                resp.ContentType = contentType;
+            }
+
+            byte[] bytes = await upstreamResp.Content.ReadAsByteArrayAsync(ct);
+            resp.ContentLength64 = bytes.Length;
+            await resp.OutputStream.WriteAsync(bytes, 0, bytes.Length, ct);
+            resp.OutputStream.Close();
+        }
+        catch (OperationCanceledException)
+        {
+            try { resp.Abort(); } catch { }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[VidLink Proxy] Error handling {req.RawUrl}: {ex.Message}");
+            try
+            {
+                if (resp.OutputStream.CanWrite)
+                {
+                    resp.StatusCode = 502;
+                    resp.Close();
+                }
+            }
+            catch
+            {
+                try { resp.Abort(); } catch { }
+            }
+        }
+    }
+
     public MainWindow()
     {
         InitializeComponent();
@@ -86,10 +257,14 @@ public partial class MainWindow : Window
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         ApplyDarkTitleBar();
+        StartVidlinkProxyListener();
 
         try
         {
             await WebUI.EnsureCoreWebView2Async();
+
+            WebUI.CoreWebView2.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.None;
+
             WebUI.CoreWebView2.NewWindowRequested += (_, args) => args.Handled = true;
             WebUI.CoreWebView2.NavigationStarting += (_, args) =>
             {
@@ -98,10 +273,10 @@ public partial class MainWindow : Window
                     args.Cancel = true;
                 }
             };
-            
+
             WebUI.CoreWebView2.WebMessageReceived += WebUI_WebMessageReceived;
 
-            string wwwrootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+            string wwwrootPath = EnsureWwwrootExtracted();
             if (File.Exists(Path.Combine(wwwrootPath, "index.html")))
             {
                 WebUI.CoreWebView2.SetVirtualHostNameToFolderMapping(
@@ -116,16 +291,17 @@ public partial class MainWindow : Window
                 WebUI.Source = new Uri("http://127.0.0.1:5173");
             }
 
-
             LibVLCSharp.Shared.Core.Initialize();
-           _libVLC = new LibVLC(
+            _libVLC = new LibVLC(
+                "--no-video-title-show",
                 "--http-user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
                 "--network-caching=500",
+                "--file-caching=500",
                 "--http-reconnect",
+                "--avcodec-hw=d3d11va",
                 "--avcodec-threads=0",
                 "--aout=directsound"
             );
-
 
             _mediaPlayer = new MediaPlayer(_libVLC);
             VideoPlayerView.MediaPlayer = _mediaPlayer;
@@ -187,7 +363,6 @@ public partial class MainWindow : Window
             {
                 Dispatcher.Invoke(() => MessageBox.Show("LibVLC could not open that stream URL.", "Stream Error"));
             };
-
         }
         catch (Exception ex)
         {
@@ -206,7 +381,7 @@ public partial class MainWindow : Window
 
         switch (action)
         {
-             case "PLAY_STREAM":
+            case "PLAY_STREAM":
                 _playCts?.Cancel();
                 try { await _activePlayTask; } catch { }
 
@@ -316,7 +491,7 @@ public partial class MainWindow : Window
                 }
                 break;
 
-              case "POST_URL":
+            case "POST_URL":
                 var postReqId = root.GetProperty("requestId").GetString();
                 var postUrl = root.GetProperty("url").GetString() ?? "";
                 var postBody = root.GetProperty("body").GetString() ?? "";
@@ -343,10 +518,28 @@ public partial class MainWindow : Window
                     }
                 });
                 break;
+
+            case "PREFETCH_STREAMS":
+                if (_torrentEngine != null && root.TryGetProperty("uris", out var urisEl) && urisEl.ValueKind == JsonValueKind.Array)
+                {
+                    var uris = urisEl.EnumerateArray()
+                        .Select(x => x.GetString())
+                        .Where(s => !string.IsNullOrEmpty(s))
+                        .Select(s => s!)
+                        .ToList();
+                    int prefetchSeason = root.TryGetProperty("season", out var pfSeasonProp) && pfSeasonProp.ValueKind == JsonValueKind.Number
+                        ? pfSeasonProp.GetInt32()
+                        : 1;
+                    int prefetchEpisode = root.TryGetProperty("episode", out var pfEpisodeProp) && pfEpisodeProp.ValueKind == JsonValueKind.Number
+                        ? pfEpisodeProp.GetInt32()
+                        : 1;
+                    _ = _torrentEngine.PrefetchMagnetsAsync(uris, prefetchSeason, prefetchEpisode);
+                }
+                break;
         }
     }
 
-        private async System.Threading.Tasks.Task StartPlaybackAsync(
+    private async System.Threading.Tasks.Task StartPlaybackAsync(
         System.Collections.Generic.IReadOnlyList<string> uris,
         int season = 1,
         int episode = 1)
@@ -372,11 +565,13 @@ public partial class MainWindow : Window
             {
                 Stream stream = await _torrentEngine.StartBestMagnetStreamAsync(uris, season, episode, _playCts.Token);
                 _currentMedia = new Media(_libVLC, new StreamMediaInput(stream));
+                _currentMedia.AddOption(":file-caching=500");
             }
             else if (primaryUri.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase))
             {
                 Stream stream = await _torrentEngine.StartMagnetStreamAsync(primaryUri, season, episode, _playCts.Token);
                 _currentMedia = new Media(_libVLC, new StreamMediaInput(stream));
+                _currentMedia.AddOption(":file-caching=500");
             }
             else if (primaryUri.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) || primaryUri.Contains(".mp4", StringComparison.OrdinalIgnoreCase))
             {
@@ -392,6 +587,26 @@ public partial class MainWindow : Window
                 }
             }
 
+            // [PERF] One-shot: time from Play() to the first Playing event
+            var player = _mediaPlayer;
+            if (_perfFirstPlayingHandler != null)
+            {
+                player.Playing -= _perfFirstPlayingHandler;
+                _perfFirstPlayingHandler = null;
+            }
+
+            var playSw = new System.Diagnostics.Stopwatch();
+            EventHandler<EventArgs>? onFirstPlaying = null;
+            onFirstPlaying = (_, _) =>
+            {
+                player.Playing -= onFirstPlaying;
+                _perfFirstPlayingHandler = null;
+                TorrentEngine.LogPerf($"[PERF] LibVLC Playing fired {playSw.ElapsedMilliseconds}ms after Play()");
+            };
+            _perfFirstPlayingHandler = onFirstPlaying;
+            player.Playing += onFirstPlaying;
+
+            playSw.Start();
             _mediaPlayer.Play(_currentMedia);
         }
         catch (OperationCanceledException) { }
@@ -400,7 +615,6 @@ public partial class MainWindow : Window
             MessageBox.Show(ex.Message, "Playback Error");
         }
     }
-
 
     private async System.Threading.Tasks.Task StopPlaybackAsync()
     {
@@ -422,6 +636,25 @@ public partial class MainWindow : Window
 
     private async void MainWindow_Closed(object? sender, EventArgs e)
     {
+        try
+        {
+            _vidlinkListenerCts?.Cancel();
+            _vidlinkListener?.Stop();
+            _vidlinkListener?.Close();
+            if (_vidlinkListenerTask != null)
+            {
+                await _vidlinkListenerTask;
+            }
+        }
+        catch { }
+        finally
+        {
+            _vidlinkListenerCts?.Dispose();
+            _vidlinkListener = null;
+            _vidlinkListenerCts = null;
+            _vidlinkListenerTask = null;
+        }
+
         _statsTimer?.Stop();
         _mediaPlayer?.Dispose();
         _libVLC?.Dispose();

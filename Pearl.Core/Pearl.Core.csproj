@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <Resource Include="pearl.ico" />
+    <EmbeddedResource Include="wwwroot\**" />
   </ItemGroup>
 
   <Target Name="BuildWebUI" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">

@@ -801,3 +801,18 @@ body.iframe-mode #player-overlay .hud-bottom {
 ::-webkit-scrollbar-corner {
   background: transparent;
 }
+
+#stream-filter-bar .pill {
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-muted);
+  transition: all 0.15s ease;
+}
+
+#stream-filter-bar .pill.active,
+#stream-filter-bar .pill:hover {
+  background: rgba(125, 211, 252, 0.2);
+  border-color: rgba(125, 211, 252, 0.5);
+  color: #fff;
+}

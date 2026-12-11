@@ -1,4 +1,4 @@
-export type MediaCategory = "movie" | "tv" | "anime" | "sports"
+export type MediaCategory = "movie" | "tv" | "anime" | "sports" | "livetv"
 
 export interface StreamingSource {
     id: string
@@ -20,6 +20,7 @@ export interface MediaItem {
     overview: string
     episodes?: string[]
     streams: StreamingSource[]
+    malId?: number
 }
 
 export const catalogData: MediaItem[] = [

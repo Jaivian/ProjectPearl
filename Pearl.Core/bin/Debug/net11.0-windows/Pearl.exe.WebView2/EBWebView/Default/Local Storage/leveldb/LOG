@@ -1,3 +1,6 @@
-2026/12/08-01:01:16.519 438 Reusing MANIFEST C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default\Local Storage\leveldb/MANIFEST-000001
-2026/12/08-01:01:16.523 438 Recovering log #3
-2026/12/08-01:01:16.528 438 Reusing old log C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default\Local Storage\leveldb/000003.log 
+2026/12/10-23:04:04.590 8268 Reusing MANIFEST C:\Users\jaivi\OneDrive\Documents\GitHub\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default\Local Storage\leveldb/MANIFEST-000001
+2026/12/10-23:04:04.592 8268 Recovering log #4
+2026/12/10-23:04:04.598 8268 Reusing old log C:\Users\jaivi\OneDrive\Documents\GitHub\Pirated Media App\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default\Local Storage\leveldb/000004.log 
+2026/12/10-23:13:19.033 76d8 Level-0 table #8: started
+2026/12/10-23:13:19.041 76d8 Level-0 table #8: 18375 bytes OK
+2026/12/10-23:13:19.045 76d8 Delete type=0 #4

@@ -1,9 +1,18 @@
 import { type MediaItem, type StreamingSource } from './data';
-import { nativeFetchJson } from './api';
+import { nativeFetchJson, LIVETV_PREFIX, LIVETV_CATEGORY } from './api';
 
 // ---------- constants ----------
 const STORAGE_KEY = 'pearl_sources';
 const DEBRID_KEY = 'pearl_debrid';
+const COMET_KEY = 'pearl_comet';
+const MEDIAFUSION_KEY = 'pearl_mediafusion';
+
+// Paste your configured addon links here (from each addon's /configure page), or leave '' and set them at
+// runtime with setCometUrl() / setMediaFusionUrl(). These links embed your debrid key, so anything pasted
+// here ships inside your bundle: fine for a private build, not for anything you distribute.
+const DEFAULT_COMET_URL = 'https://comet.elfhosted.com/eyJtYXhSZXN1bHRzUGVyUmVzb2x1dGlvbiI6MCwibWF4U2l6ZSI6MCwiY2FjaGVkT25seSI6ZmFsc2UsInNvcnRDYWNoZWRVbmNhY2hlZFRvZ2V0aGVyIjpmYWxzZSwicmVtb3ZlVHJhc2giOnRydWUsInJlc3VsdEZvcm1hdCI6WyJhbGwiXSwiZGVicmlkU2VydmljZXMiOlt7InNlcnZpY2UiOiJyZWFsZGVicmlkIiwiYXBpS2V5IjoiS0tJMzZRUU9NR1FUT0hZM0RHT0ZXMjdOWVJRRURKUVBDNFRaWlZMWFNGWERYSDZPRjQ1USJ9XSwiZW5hYmxlVG9ycmVudCI6ZmFsc2UsImRlZHVwbGljYXRlU3RyZWFtcyI6dHJ1ZSwic2NyYXBlRGVicmlkQWNjb3VudFRvcnJlbnRzIjp0cnVlLCJkZWJyaWRTdHJlYW1Qcm94eVBhc3N3b3JkIjoiIiwibGFuZ3VhZ2VzIjp7InJlcXVpcmVkIjpbXSwiYWxsb3dlZCI6W10sImV4Y2x1ZGUiOltdLCJwcmVmZXJyZWQiOltdfSwicmVzb2x1dGlvbnMiOnt9LCJvcHRpb25zIjp7InJlbW92ZV9yYW5rc191bmRlciI6LTEwMDAwMDAwMDAwLCJhbGxvd19lbmdsaXNoX2luX2xhbmd1YWdlcyI6ZmFsc2UsInJlbW92ZV91bmtub3duX2xhbmd1YWdlcyI6ZmFsc2V9fQ==/manifest.json'; // https://comet.elfhosted.com/configure
+const DEFAULT_MEDIAFUSION_URL = 'https://mediafusion.elfhosted.com/D-Yk9F8Bu8wxL8joxZmBtQqUKuOXscs9ns2972yeaevCL5XEHeezAxiOaZ44u53qTwgGf_No5G-xXT2Feuwp6DEesEKdDoi_jfTdeSEJ9XFzlONVEREc9YQFAcC8bTNT4ESX2jIiataUmai4bI0N-YeQGgKmyP4OWRTBayzthxA4r-nQBIIRP7R-Um_urvuq_gcAhxSzRYHutNlocwQIYb-udBtxMexr1RhEt6fhlq8atly3SmUtPUQ-2xLWp_qzM02_zLddL_32vlmrAVC9LIyBgBmdPzfKfLOXNzmw9AxPUjoFpRaf8ryhHTFUdf4x_gaCjwb1syFDrly2yJMIN4oVUtsklFoJVVvkkahNZOQFlLWGI8llKXWIK5CK_JafjymCCqSOvn1Pbuec0Hxigy8zVWannoBi7A39EvFMD_a5e36A0ArDl4y11g_HzszlzK5fAulH3X9wc3EoCsb-2DFBnX0ppyhQswzqJ9KqIZeUF1uQKhvuM7v5zWELpm_6e2IU9nmJXG0C5sDOVZ7Sb4p6PFaxhyA3lPmMw7soog1HBYJE1qtz8UEpJqRBJT-U1y2KsiINvUUM38euTKaszjaq2rtiNdIPF05HLtkO1xcd5JXYlwX3irH9LhqHxg-6ymDIuSu-_-JlsRMGzsFpsdwRxrx7APQXQOe9nsGE1T5UuKG0KtaO1MZJvUVK5V1B0TxGvNhXOLgDdHHznEIYH7dpwZUz8GGz4UKafaenR_pQNHu_Q0AymwA3zSegHtR7YfCwBjqTpRACR5I1dG9fJDMFnmgXXOBD7O3k7Pn5FAx3NG3GKXm2yVeyZl__uP6AmOOabSMik_cA4LSM6tmKDqUzYGLBxt8smRvwgh8iGHxd4Rkwy6I6S6SQ4x-yNowKr2J0YJI-fm7GNxu4yYdZKnEaysqNadqo8DYXTpB5R4vl1QSqNaIFblh_X3m4-iN9baXRxfa__7hvXCbUVA4Qxd8FFL_ZVZla-y284FQf1JyEQI_crkeLwEYUT3s_o6ZHr3epQRRGwZhaZUR_DH2s-ksjs__kjexiBWFYG7THmdQQCEQcOzE5XMWJeAkse7s5qOF94rN2_xDxDsydHkerhE5zZAOkScpiAzQbHtjOq9mCaHqy_smzHRRmsbVSgozYwU717t4umWcE0pgB0w9KKvGxOB606ws0AJnHwxkjoAV_bgjOdPVgViHAxAQ6bVtUHa9YXmvQKrycpDaJ6NAO7Ocw/manifest.json'; // https://mediafusion.elfhosted.com/configure
+
 const TORRENTIO_BASE = 'https://torrentio.strem.fun';
 const TMDB_KEY = '63f16b494b9c234af1a87fa7c0e488ac'; // or: import.meta.env.VITE_TMDB_KEY
 const KITSU_MAPPINGS = 'https://kitsu.io/api/edge/mappings';
@@ -17,6 +26,13 @@ const MAX_RESULTS = 25;
 const MIN_SEEDERS = 5; // torrent-only mode: preferred minimum, relaxed if nothing passes
 const PREFER_4K = false; // debrid mode: 4K/HEVC often fails in browsers, so 1080p ranks first
 const DEBUG = true; // set true to log each step to the console
+const TORRENTIO_TIMEOUT = 20000;
+const COMET_TIMEOUT = 15000; // Comet may scrape live on a cache miss, so give it time (it never blocks other sources)
+const MEDIAFUSION_TIMEOUT = 15000; // same for MediaFusion
+const UNKNOWN_SEEDERS = MIN_SEEDERS; // addons don't always report seeders; treat as 'healthy but not top-ranked'
+
+// Live TV stream cache lifetime (channel listing and LIVETV_PREFIX/LIVETV_CATEGORY live in api.ts).
+const LIVETV_STREAM_TTL = 2 * 60 * 1000; // live URLs can expire, so cache them briefly
 
 // Torrentio infoHash results carry no trackers, so add some for torrent-only mode.
 const TRACKERS = [
@@ -72,6 +88,82 @@ export function clearDebridConfig() {
   streamCache.clear();
 }
 
+// ---------- Comet / MediaFusion config ----------
+// Both addons store their settings (including your debrid key) inside the URL you get from their
+// /configure page: https://<host>/<config>/manifest.json. Paste that URL in settings; we keep the base
+// without /manifest.json.
+export function normalizeCometUrl(input: string): string | null {
+  const base = input
+    .trim()
+    .replace(/^stremio:\/\//i, 'https://')
+    .replace(/\/manifest\.json.*$/i, '')
+    .replace(/\/+$/, '');
+  return /^https?:\/\/[^/\s]+/i.test(base) ? base : null;
+}
+
+// Alias with an accurate name; the Comet name stays exported for existing callers.
+export const normalizeAddonUrl = normalizeCometUrl;
+
+function readSavedBase(key: string, fallback: string): string | null {
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved) return saved;
+  } catch {
+    // storage unavailable: fall through to the built-in link
+  }
+  return normalizeCometUrl(fallback);
+}
+
+export function getCometBase(): string | null {
+  return readSavedBase(COMET_KEY, DEFAULT_COMET_URL);
+}
+
+export function setCometUrl(url: string): boolean {
+  const base = normalizeCometUrl(url);
+  if (!base) return false;
+  localStorage.setItem(COMET_KEY, base);
+  streamCache.clear(); // cached results were built without/with a different Comet config
+  return true;
+}
+
+export function clearCometUrl() {
+  localStorage.removeItem(COMET_KEY);
+  streamCache.clear();
+}
+
+export function getMediaFusionBase(): string | null {
+  return readSavedBase(MEDIAFUSION_KEY, DEFAULT_MEDIAFUSION_URL);
+}
+
+export function setMediaFusionUrl(url: string): boolean {
+  const base = normalizeCometUrl(url);
+  if (!base) return false;
+  localStorage.setItem(MEDIAFUSION_KEY, base);
+  streamCache.clear();
+  return true;
+}
+
+export function clearMediaFusionUrl() {
+  localStorage.removeItem(MEDIAFUSION_KEY);
+  streamCache.clear();
+}
+
+// Addons queried alongside Torrentio. Adding another Stremio addon later is one more entry here.
+interface AddonSource {
+  label: string;
+  base: string;
+  timeout: number;
+}
+
+function getAddonSources(): AddonSource[] {
+  const sources: AddonSource[] = [];
+  const comet = getCometBase();
+  if (comet) sources.push({ label: 'Comet', base: comet, timeout: COMET_TIMEOUT });
+  const mf = getMediaFusionBase();
+  if (mf) sources.push({ label: 'MediaFusion', base: mf, timeout: MEDIAFUSION_TIMEOUT });
+  return sources;
+}
+
 // Builds e.g. https://torrentio.strem.fun/qualityfilter=scr,cam|realdebrid=KEY/stream
 function getTorrentioStreamBase(): string {
   const options = [...BASE_OPTIONS];
@@ -86,9 +178,14 @@ function getTorrentioStreamBase(): string {
 
 // Hide secrets before anything is logged.
 function redact(url: string): string {
-  let out = url.replace(TMDB_KEY, '***');
+  let out = TMDB_KEY ? url.split(TMDB_KEY).join('***') : url; // (an empty key would match everywhere)
   const debrid = getDebridConfig();
   if (debrid) out = out.split(debrid.key).join('***');
+  for (const src of getAddonSources()) {
+    // each addon's config segment can contain your debrid key
+    const origin = src.base.match(/^https?:\/\/[^/]+/i)?.[0] ?? '';
+    out = out.split(src.base).join(`${origin}/***`);
+  }
   return out;
 }
 
@@ -118,16 +215,187 @@ export function deleteSource(name: string) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
 }
 
-export function getEmbedStreams(item: MediaItem, season = 1, episode = 1): StreamingSource[] {
+const ERROR_STREAM_TEXT_RE =
+  /Invalid MediaFusion configuration|OBSOLETE CONFIGURATION,\s*PLEASE RE-CONFIGURE/i;
+const ERROR_STREAM_URL_RE = /\/static\/exceptions\//i;
+
+function isAddonErrorStream(s: any): boolean {
+  const combinedText = [
+    s?.name,
+    s?.title,
+    s?.description,
+    s?.behaviorHints?.filename
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const url = typeof s?.url === 'string' ? s.url : '';
+  return ERROR_STREAM_TEXT_RE.test(combinedText) || ERROR_STREAM_URL_RE.test(url);
+}
+
+interface EmbedSourceTemplate {
+  name: string;
+  movieTemplate: string;
+  tvTemplate: string;
+}
+
+const DEFAULT_EMBED_SOURCES: EmbedSourceTemplate[] = [
+  {
+    name: 'VidLink',
+    movieTemplate: 'https://vidlink.pro/movie/{id}?primaryColor=7dd3fc&autoplay=true',
+    tvTemplate: 'https://vidlink.pro/tv/{id}/{s}/{e}?primaryColor=7dd3fc&autoplay=true'
+  },
+  {
+    name: 'VidSrc CC',
+    movieTemplate: 'https://vidsrc.cc/v2/embed/movie/{id}',
+    tvTemplate: 'https://vidsrc.cc/v2/embed/tv/{id}/{s}/{e}'
+  },
+  {
+    name: 'AutoEmbed',
+    movieTemplate: 'https://player.autoembed.cc/embed/movie/{id}',
+    tvTemplate: 'https://player.autoembed.cc/embed/tv/{id}/{s}/{e}'
+  },
+  {
+    name: '2Embed',
+    movieTemplate: 'https://www.2embed.cc/embed/{id}',
+    tvTemplate: 'https://www.2embed.cc/embedtv/{id}&s={s}&e={e}'
+  }
+];
+
+interface TmdbMatch {
+  tmdbId: number;
+  mediaType: 'tv' | 'movie';
+}
+
+const anilistToTmdbCache = new Map<string, TmdbMatch | null>();
+const anilistToTmdbInflight = new Map<string, Promise<TmdbMatch | null>>();
+
+function normalizeLookupTitle(raw: string): string {
+  return raw
+    .replace(/\b(?:Season|S)\s*\d+\b/gi, '')
+    .replace(/\b\d+(?:nd|rd|th)\s+Season\b/gi, '')
+    .replace(/\b(?:Part|Cour)\s*\d+\b/gi, '')
+    .replace(/[:\-–]\s*$/, '')
+    .trim();
+}
+
+function extractSeasonFromTitle(title: string, fallbackSeason: number): number {
+  const match =
+    title.match(/\b(?:Season|S)\s*(\d+)\b/i) ||
+    title.match(/\b(\d+)(?:nd|rd|th)\s+Season\b/i);
+  return match ? Number(match[1]) : fallbackSeason;
+}
+
+
+async function resolveAnilistToTmdb(anilistId: string, item: MediaItem): Promise<TmdbMatch | null> {
+  if (anilistToTmdbCache.has(anilistId)) {
+    return anilistToTmdbCache.get(anilistId) ?? null;
+  }
+
+  const existing = anilistToTmdbInflight.get(anilistId);
+  if (existing) return existing;
+
+  const task = (async (): Promise<TmdbMatch | null> => {
+    const key = TMDB_KEY.trim();
+    const primaryTitle = normalizeLookupTitle(item.title || '');
+    if (!key || !primaryTitle) {
+      anilistToTmdbCache.set(anilistId, null);
+      return null;
+    }
+
+    const year = typeof item.year === 'number' && item.year > 1900 ? String(item.year) : '';
+    const preferMovie =
+      item.episodes !== undefined &&
+      item.episodes.length === 0 &&
+      /\b(movie|film)\b/i.test(item.title || '');
+
+    const searchEndpoint: 'movie' | 'tv' = preferMovie ? 'movie' : 'tv';
+    const yearParam = year ? (preferMovie ? `&year=${year}` : `&first_air_date_year=${year}`) : '';
+
+    try {
+      const primaryUrl =
+        `https://api.themoviedb.org/3/search/${searchEndpoint}?api_key=${encodeURIComponent(key)}` +
+        `&query=${encodeURIComponent(primaryTitle)}${yearParam}`;
+      const primaryData = await withTimeout(nativeFetchJson(primaryUrl), 4500);
+      const primaryHit = primaryData?.results?.[0];
+
+      if (primaryHit?.id) {
+        const match: TmdbMatch = { tmdbId: Number(primaryHit.id), mediaType: searchEndpoint };
+        anilistToTmdbCache.set(anilistId, match);
+        return match;
+      }
+
+      const fallbackEndpoint: 'tv' | 'movie' = searchEndpoint === 'tv' ? 'movie' : 'tv';
+      const fallbackUrl =
+        `https://api.themoviedb.org/3/search/${fallbackEndpoint}?api_key=${encodeURIComponent(key)}` +
+        `&query=${encodeURIComponent(primaryTitle)}`;
+      const fallbackData = await withTimeout(nativeFetchJson(fallbackUrl), 4500);
+      const fallbackHit = fallbackData?.results?.[0];
+
+      if (fallbackHit?.id) {
+        const match: TmdbMatch = { tmdbId: Number(fallbackHit.id), mediaType: fallbackEndpoint };
+        anilistToTmdbCache.set(anilistId, match);
+        return match;
+      }
+
+      anilistToTmdbCache.set(anilistId, null);
+      return null;
+    } catch {
+      return null;
+    } finally {
+      anilistToTmdbInflight.delete(anilistId);
+    }
+  })();
+
+  anilistToTmdbInflight.set(anilistId, task);
+  return task;
+}
+
+export async function getEmbedStreams(
+  item: MediaItem,
+  season = 1,
+  episode = 1
+): Promise<StreamingSource[]> {
   if (item.streams.length > 0) return item.streams;
-  if (item.category === 'sports') return [];
+  if (item.category === 'sports' || isLiveTv(item)) return [];
 
-  const id = item.id.replace(/^(tmdb-movie-|tmdb-tv-|anilist-)/, '');
+  const saved = getSavedSources();
+  const sources = saved.length > 0 ? saved : DEFAULT_EMBED_SOURCES;
 
-  return getSavedSources().map((src, i) => {
+  // 1. AniList Anime cards -> Resolve to TMDB ID and build standard TV/Movie embed URLs
+  if (item.id.startsWith('anilist-')) {
+    const anilistId = item.id.replace(/^anilist-/, '');
+    const resolved = await resolveAnilistToTmdb(anilistId, item);
+    if (!resolved) return [];
+
+    const effectiveSeason = extractSeasonFromTitle(item.title || '', season);
+
+    return sources.map((src, i) => {
+      const rawUrl = resolved.mediaType === 'movie' ? src.movieTemplate : src.tvTemplate;
+      const url = rawUrl
+        .replace('{id}', encodeURIComponent(String(resolved.tmdbId)))
+        .replace('{s}', String(effectiveSeason))
+        .replace('{e}', String(episode));
+
+      return {
+        id: `anime-tmdb-src-${i}`,
+        label: `${src.name} • ${item.title} Ep ${episode}`,
+        quality: '1080p',
+        size: 'HLS Stream',
+        seeders: 0,
+        magnetOrURL: url
+      };
+    });
+  }
+
+  // 2. TMDB Movies & TV Shows (tmdb-movie-..., tmdb-tv-...)
+  if (!item.id.startsWith('tmdb-')) return [];
+
+  const id = item.id.replace(/^(tmdb-movie-|tmdb-tv-)/, '');
+
+  return sources.map((src, i) => {
     const rawUrl = item.category === 'movie' ? src.movieTemplate : src.tvTemplate;
     const url = rawUrl
-      .replace('{id}', id)
+      .replace('{id}', encodeURIComponent(id))
       .replace('{s}', String(season))
       .replace('{e}', String(episode));
 
@@ -141,6 +409,8 @@ export function getEmbedStreams(item: MediaItem, season = 1, episode = 1): Strea
     };
   });
 }
+
+
 
 // ---------- helpers ----------
 function toQuality(raw: string): Quality {
@@ -245,7 +515,7 @@ const idCache = new Map<string, string>(); // only successful lookups are cached
 const streamCache = new Map<string, { at: number; data: StreamingSource[] }>();
 
 // ---------- ID resolution ----------
-// TMDB id -> IMDb id (Torrentio only understands tt... and kitsu:...)
+// TMDB id -> IMDb id (the stream addons only understand tt... and kitsu:...)
 async function getImdbId(item: MediaItem): Promise<string | null> {
   if (/^tt\d+$/.test(item.id)) return item.id;
   const cached = idCache.get(item.id);
@@ -255,6 +525,10 @@ async function getImdbId(item: MediaItem): Promise<string | null> {
   const m = item.id.match(/^tmdb-(?:(movie|tv)-)?(\d+)$/);
   if (!m) {
     log('unrecognized id format, cannot resolve IMDb id:', item.id);
+    return null;
+  }
+  if (!TMDB_KEY) {
+    log('no TMDB key configured, cannot resolve IMDb id for', item.id);
     return null;
   }
   const kind = m[1] || (item.category === 'movie' ? 'movie' : 'tv');
@@ -285,7 +559,10 @@ async function getKitsuId(item: MediaItem): Promise<string | null> {
       `${KITSU_MAPPINGS}?filter%5BexternalSite%5D=anilist%2Fanime` +
       `&filter%5BexternalId%5D=${anilistId}&include=item`;
     const data = await withTimeout(fetchJson(url));
-    const kitsuId: string | null = data?.data?.[0]?.relationships?.item?.data?.id || null;
+    // Match the exact AniList mapping rather than trusting the first result.
+    const mapping =
+      data?.data?.find((m: any) => String(m?.attributes?.externalId) === anilistId) ?? data?.data?.[0];
+    const kitsuId: string | null = mapping?.relationships?.item?.data?.id || null;
     if (kitsuId) idCache.set(item.id, kitsuId);
     else log('no Kitsu mapping for', item.id);
     return kitsuId;
@@ -350,6 +627,167 @@ function matchesRequestedEpisode(title: string, season: number, episode: number,
   return false;
 }
 
+// ---------- Sources: Torrentio + Comet + MediaFusion ----------
+interface RawResult {
+  streams: any[];
+  ok: boolean; // false if the request failed, so partial results aren't cached
+}
+
+async function fetchTorrentioStreams(path: string): Promise<RawResult> {
+  const url = `${getTorrentioStreamBase()}/${path}.json`;
+  log('fetching', redact(url));
+  try {
+    // Debrid lookups check availability on the provider, so allow a bit more time.
+    const data = await withTimeout(fetchJson(url), TORRENTIO_TIMEOUT);
+    return { streams: data?.streams || [], ok: true };
+  } catch (e) {
+    log('torrentio failed', e);
+    return { streams: [], ok: false };
+  }
+}
+
+// Reshape a Comet/MediaFusion stream into the Torrentio layout parseStreams already understands:
+//   name:  "<marker>\n<resolution>"      title: "<release name>\n👤 <seeders> 💾 <size>"
+// These addons put the release name in behaviorHints.filename and the size in behaviorHints.videoSize (bytes);
+// when they don't, we fall back to the first line of `description`/`title`.
+function normalizeAddonStream(s: any, addon: string): any | null {
+  if (!s || (!s.infoHash && !s.url)) return null;
+  if (isAddonErrorStream(s)) return null;
+  const nameLine = String(s.name || '');
+  if (/\[INFO\]/i.test(nameLine)) return null;
+
+  const hints = s.behaviorHints || {};
+  const desc = String(s.description ?? s.title ?? '');
+  const release =
+    String(hints.filename || '').trim() ||
+    desc.split('\n')[0].replace(/^[^\p{L}\p{N}\[(]+/u, '').trim() ||
+    addon;
+
+  const probe = `${nameLine} ${desc} ${release}`;
+  const resolution = /\b(2160p?|4k|uhd)\b/i.test(probe)
+    ? '2160p'
+    : /1080/.test(probe)
+      ? '1080p'
+      : /720/.test(probe)
+        ? '720p'
+        : '';
+
+  const size =
+    typeof hints.videoSize === 'number' && hints.videoSize > 0
+      ? `${(hints.videoSize / 1024 ** 3).toFixed(2)} GB`
+      : desc.match(/([\d.]+\s*[KMGT]B)/i)?.[1] || 'Unknown';
+  const seeders = Number(desc.match(/👤\s*(\d+)/)?.[1] ?? UNKNOWN_SEEDERS);
+
+  // Direct (debrid) links: mark cached ones the same way Torrentio does so isCachedDebrid() works.
+  const uncached = /⬇|⏬|⏳|\bdownload\b|uncached/i.test(nameLine);
+  const marker = s.url ? (uncached ? `[RD download] ${addon}` : `[RD+] ${addon}`) : addon;
+
+  return {
+    infoHash: s.infoHash,
+    fileIdx: typeof s.fileIdx === 'number' ? s.fileIdx : undefined,
+    url: s.url,
+    behaviorHints: hints,
+    name: `${marker}\n${resolution}`,
+    title: `${release}\n👤 ${seeders} 💾 ${size}`
+  };
+}
+
+async function fetchAddonStreams(src: AddonSource, paths: string[]): Promise<RawResult> {
+  let failed = false;
+  for (const p of paths) {
+    const url = `${src.base}/stream/${p}.json`;
+    log(`fetching ${src.label}`, redact(url));
+    try {
+      const data = await withTimeout(fetchJson(url), src.timeout);
+      const list = (data?.streams || [])
+        .map((s: any) => normalizeAddonStream(s, src.label))
+        .filter(Boolean);
+      log(`${src.label}: ${list.length} usable of ${data?.streams?.length ?? 0} streams via ${p.split('/')[0]}`);
+      if (list.length > 0) return { streams: list, ok: true };
+    } catch (e) {
+      failed = true;
+      log(`${src.label} request failed`, e);
+    }
+  }
+  return { streams: [], ok: !failed };
+}
+
+// ---------- Live TV (MediaFusion) ----------
+// Live channels use the Stremio `tv` type: channel lists come from fetchLiveTvChannels() in api.ts and streams
+// are requested here by channel id. No seasons, episodes, seeders or torrent logic applies.
+export function isLiveTv(item: MediaItem): boolean {
+  return item.id.startsWith(LIVETV_PREFIX) || (item.category as string) === LIVETV_CATEGORY;
+}
+
+function liveChannelId(item: MediaItem): string {
+  return item.id.startsWith(LIVETV_PREFIX) ? item.id.slice(LIVETV_PREFIX.length) : item.id;
+}
+
+/** Resolves playable stream URLs for one live channel. Never throws. */
+async function getLiveTvStreams(item: MediaItem): Promise<StreamingSource[]> {
+  const base = getMediaFusionBase();
+  if (!base) return [];
+
+  const channelId = liveChannelId(item);
+  const path = `tv/${channelId}`;
+  const cached = streamCache.get(path);
+  if (cached && Date.now() - cached.at < LIVETV_STREAM_TTL) {
+    log('livetv cache hit', path);
+    return cached.data;
+  }
+
+  try {
+    const url = `${base}/stream/tv/${encodeURIComponent(channelId)}.json`;
+    log('fetching livetv', redact(url));
+    const data = await withTimeout(fetchJson(url), MEDIAFUSION_TIMEOUT);
+
+    const streams: StreamingSource[] = (Array.isArray(data?.streams) ? data.streams : [])
+      .filter((s: any) => s && typeof s.url === 'string' && s.url && !isAddonErrorStream(s))
+      .map((s: any, i: number): StreamingSource => {
+        const desc = String(s.description ?? s.title ?? '');
+        const label = (desc.split('\n')[0] || String(s.name || '').split('\n')[0] || item.title).trim();
+        if (s.behaviorHints?.proxyHeaders || s.behaviorHints?.notWebReady) {
+          log('livetv stream may need custom headers / non-web format:', label);
+        }
+        return {
+          id: `live-${channelId}-${i}`,
+          label,
+          quality: toQuality(`${s.name ?? ''} ${desc}`),
+          size: 'Live',
+          seeders: 0,
+          magnetOrURL: s.url
+        };
+      });
+
+    if (streams.length > 0) streamCache.set(path, { at: Date.now(), data: streams });
+    return streams;
+  } catch (e) {
+    log('livetv stream failed', e);
+    return [];
+  }
+}
+
+// The same release shows up in several sources; key it on its 40-char infoHash, which is also embedded
+// in debrid resolve URLs and bingeGroup. Earlier entries (Torrentio) win ties.
+const HASH_RE = /\b[0-9a-f]{40}\b/i;
+
+function hashOf(s: any): string | null {
+  if (typeof s?.infoHash === 'string' && s.infoHash) return s.infoHash.toLowerCase();
+  const m = String(s?.behaviorHints?.bingeGroup || '').match(HASH_RE) || String(s?.url || '').match(HASH_RE);
+  return m ? m[0].toLowerCase() : null;
+}
+
+function dedupeByHash(list: any[]): any[] {
+  const seen = new Set<string>();
+  return list.filter((s) => {
+    const h = hashOf(s);
+    if (!h) return true;
+    if (seen.has(h)) return false;
+    seen.add(h);
+    return true;
+  });
+}
+
 function parseStreams(rawStreams: any[], item: MediaItem, season = 1, episode = 1): StreamingSource[] {
   const debridOn = !!getDebridConfig();
   const isMovie = item.category === 'movie';
@@ -362,7 +800,7 @@ function parseStreams(rawStreams: any[], item: MediaItem, season = 1, episode = 
     const episodeMatched = raw.filter((s) =>
       matchesRequestedEpisode(String(s.title || ''), season, episode, isAnime)
     );
-    // Keep filtered list if matches exist; fall back to raw only if Torrentio returned nothing matching
+    // Keep filtered list if matches exist; fall back to raw only if nothing matched
     if (episodeMatched.length > 0) {
       raw = episodeMatched;
     }
@@ -375,18 +813,35 @@ function parseStreams(rawStreams: any[], item: MediaItem, season = 1, episode = 
     if (cachedOnly.length > 0) raw = cachedOnly;
   }
 
+  // Season/batch packs: a magnet built from only the infoHash opens the whole pack and the player
+  // defaults to its first file (episode 1). Skip those unless the addon gave a fileIdx, a debrid URL
+  // (already pointing at the right file), or the title carries the exact episode tag.
+  if (!isMovie) {
+    const targeted = raw.filter(
+      (s) =>
+        s.url ||
+        typeof s.fileIdx === 'number' ||
+        hasExactSeasonEpisodeTag(String(s.title || ''), season, episode, isAnime)
+    );
+    log(`episode targeting: ${targeted.length} of ${raw.length} can select the requested file`);
+    if (targeted.length > 0) raw = targeted;
+  }
+
   const all = raw.map((s, i): StreamingSource => {
     const [name = item.title, ...meta] = String(s.title || '').split('\n');
     const metaLine = meta.join(' ');
+    // For packs, fileIdx says which file inside the torrent is the requested episode.
+    const fileSelect = typeof s.fileIdx === 'number' ? `&so=${s.fileIdx}` : '';
     return {
-      id: s.infoHash || `torrentio-${i}`,
+      id: s.infoHash || `stream-${i}`,
       label: name,
       quality: toQuality(String(s.name || '').split('\n')[1] || ''),
       size: metaLine.match(/💾\s*([\d.]+\s*[KMGT]B)/i)?.[1] || 'Unknown',
       // Direct (debrid) URLs have no meaningful seeder count; treat them as healthy.
       seeders: s.url ? 999 : Number(metaLine.match(/👤\s*(\d+)/)?.[1] ?? 0),
       magnetOrURL:
-        s.url || `magnet:?xt=urn:btih:${s.infoHash}&dn=${encodeURIComponent(name)}${TRACKERS}`
+        s.url ||
+        `magnet:?xt=urn:btih:${s.infoHash}&dn=${encodeURIComponent(name)}${fileSelect}${TRACKERS}`
     };
   });
 
@@ -416,11 +871,14 @@ function parseStreams(rawStreams: any[], item: MediaItem, season = 1, episode = 
     })
     .slice(0, MAX_RESULTS);
 }
+
 /**
- * Fetches streams for movies, TV shows and anime.
- * Uses debrid (direct HTTP links) when configured via setDebridConfig(), otherwise magnets.
- * Sports are not supported yet (Torrentio has no sports catalog) and return [].
- * Call this early (e.g. when the details page opens) so the cache makes playback instant.
+- Fetches streams for movies, TV shows and anime.
+- Uses debrid (direct HTTP links) when configured via setDebridConfig(), otherwise magnets.
+- Sources: Torrentio, plus Comet (setCometUrl) and MediaFusion (setMediaFusionUrl) when configured.
+- Live TV channels (see fetchLiveTvChannels in api.ts) resolve through MediaFusion only.
+- Sports are not supported yet (Torrentio has no sports catalog) and return [].
+- Call this early (e.g. when the details page opens) so the cache makes playback instant.
  */
 export async function getOutOfBoxStreams(
   item: MediaItem,
@@ -428,6 +886,7 @@ export async function getOutOfBoxStreams(
   episode = 1
 ): Promise<StreamingSource[]> {
   if (item.streams.length > 0) return item.streams;
+  if (isLiveTv(item)) return getLiveTvStreams(item);
   if (item.category === 'sports') return [];
 
   try {
@@ -458,17 +917,30 @@ export async function getOutOfBoxStreams(
       return cached.data;
     }
 
-    const url = `${getTorrentioStreamBase()}/${path}.json`;
-    log('fetching', redact(url));
-    // Debrid lookups check availability on the provider, so allow a bit more time.
-    const data = await withTimeout(fetchJson(url), 20000);
-    const streams = parseStreams(data?.streams || [], item, season, episode);
+    // Query Torrentio and every configured addon in parallel; any can fail without losing the others.
+    // Some addons expect Kitsu ids under series/movie rather than 'anime', so fall back to that for them.
+    const addonPaths = isAnime ? [path, `${isMovie ? 'movie' : 'series'}/${videoId}`] : [path];
+    const sources = getAddonSources();
+    const [torrentio, ...addons] = await Promise.all([
+      fetchTorrentioStreams(path),
+      ...sources.map((src) => fetchAddonStreams(src, addonPaths))
+    ]);
 
-    if (streams.length > 0) streamCache.set(path, { at: Date.now(), data: streams });
+    const merged = dedupeByHash([...torrentio.streams, ...addons.flatMap((a) => a.streams)]);
+    log(
+      `merged: torrentio ${torrentio.streams.length}` +
+        sources.map((src, i) => ` + ${src.label.toLowerCase()} ${addons[i].streams.length}`).join('') +
+        ` -> ${merged.length} unique`
+    );
+    const streams = parseStreams(merged, item, season, episode);
+
+    // Only cache complete results, so a failed source is retried next time instead of hidden for 10 minutes.
+    if (streams.length > 0 && torrentio.ok && addons.every((a) => a.ok)) {
+      streamCache.set(path, { at: Date.now(), data: streams });
+    }
     return streams;
   } catch (e) {
     log('failed', e);
     return [];
   }
 }
-
