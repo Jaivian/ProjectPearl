@@ -1,9 +1,13 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using LibVLCSharp.Shared;
@@ -19,8 +23,12 @@ public partial class MainWindow : Window
     private TorrentEngine? _torrentEngine;
     private DispatcherTimer? _statsTimer;
     private CancellationTokenSource? _playCts;
-    private System.Threading.Tasks.Task _activePlayTask = System.Threading.Tasks.Task.CompletedTask;
+    private Task _activePlayTask = Task.CompletedTask;
     private EventHandler<EventArgs>? _perfFirstPlayingHandler;
+
+    // Generation guard & transition lock to prevent UI freezes, race crashes, and infinite torrent loading
+    private long _playbackGeneration;
+    private readonly SemaphoreSlim _playbackTransitionLock = new(1, 1);
 
     private bool _isFullscreen;
     private WindowState _prevWindowState = WindowState.Normal;
@@ -29,7 +37,7 @@ public partial class MainWindow : Window
 
     private HttpListener? _vidlinkListener;
     private CancellationTokenSource? _vidlinkListenerCts;
-    private System.Threading.Tasks.Task? _vidlinkListenerTask;
+    private Task? _vidlinkListenerTask;
 
     private int _currentVolume = 100;
 
@@ -38,6 +46,29 @@ public partial class MainWindow : Window
     {
         Timeout = TimeSpan.FromSeconds(5)
     };
+
+    private static readonly string CrashLogPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Pearl",
+        "crash.log"
+    );
+
+    private static void LogCrash(string context, Exception? ex = null, string? detail = null)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(CrashLogPath)!);
+            var sb = new StringBuilder();
+            sb.AppendLine($"[{DateTime.UtcNow:O}] [{context}] {detail ?? ""}");
+            if (ex != null)
+            {
+                sb.AppendLine(ex.ToString());
+            }
+            sb.AppendLine(new string('-', 60));
+            File.AppendAllText(CrashLogPath, sb.ToString());
+        }
+        catch { }
+    }
 
     private static string EnsureWwwrootExtracted()
     {
@@ -56,12 +87,24 @@ public partial class MainWindow : Window
         var asm = System.Reflection.Assembly.GetExecutingAssembly();
         const string prefix = "Pearl.Core.wwwroot.";
 
+        // Skip re-writing every file on every boot if index.html already exists for this assembly timestamp
+        string versionStampPath = Path.Combine(appDataWwwroot, ".stamp");
+       string? exePath = Environment.ProcessPath;
+        string currentStamp = (!string.IsNullOrEmpty(exePath) && File.Exists(exePath))
+        ? File.GetLastWriteTimeUtc(exePath).Ticks.ToString()
+        : "pearl-singlefile";
+        if (File.Exists(Path.Combine(appDataWwwroot, "index.html")) &&
+            File.Exists(versionStampPath) &&
+            File.ReadAllText(versionStampPath).Trim() == currentStamp)
+        {
+            return appDataWwwroot;
+        }
+
         foreach (var resName in asm.GetManifestResourceNames())
         {
             if (!resName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
 
             string relative = resName.Substring(prefix.Length);
-            // Convert resource dots back into folder slashes for assets/ subfiles
             string outPath = relative.StartsWith("assets.", StringComparison.OrdinalIgnoreCase)
                 ? Path.Combine(appDataWwwroot, "assets", relative.Substring("assets.".Length))
                 : Path.Combine(appDataWwwroot, relative);
@@ -72,6 +115,13 @@ public partial class MainWindow : Window
             using var fs = File.Create(outPath);
             stream.CopyTo(fs);
         }
+
+        try
+        {
+            Directory.CreateDirectory(appDataWwwroot);
+            File.WriteAllText(versionStampPath, currentStamp);
+        }
+        catch { }
 
         return appDataWwwroot;
     }
@@ -84,11 +134,9 @@ public partial class MainWindow : Window
         var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
 
-        // Enable Windows 10/11 Dark Mode title bar (turns white text/buttons light)
         int useDarkMode = 1;
         DwmSetWindowAttribute(hwnd, 20, ref useDarkMode, sizeof(int));
 
-        // Windows 11: Set exact title bar caption color (0x00BBGGRR -> pure black or #0B0D14)
         int captionColor = 0x001D1614;
         DwmSetWindowAttribute(hwnd, 35, ref captionColor, sizeof(int));
     }
@@ -135,7 +183,7 @@ public partial class MainWindow : Window
             _vidlinkListenerCts = new CancellationTokenSource();
             var ct = _vidlinkListenerCts.Token;
 
-            _vidlinkListenerTask = System.Threading.Tasks.Task.Run(async () =>
+            _vidlinkListenerTask = Task.Run(async () =>
             {
                 while (!ct.IsCancellationRequested && listener.IsListening)
                 {
@@ -167,11 +215,11 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[VidLink Proxy] Failed to start on http://localhost:8080/: {ex.Message}");
+            LogCrash("VidLinkProxyStart", ex);
         }
     }
 
-    private static async System.Threading.Tasks.Task HandleVidlinkRequestAsync(
+    private static async Task HandleVidlinkRequestAsync(
         HttpListenerContext ctx,
         CancellationToken ct)
     {
@@ -248,49 +296,84 @@ public partial class MainWindow : Window
     }
 
     public MainWindow()
+{
+    string logFile = Path.Combine(Path.GetTempPath(), "pearl-startup.txt");
+    File.AppendAllText(logFile, $"{DateTime.UtcNow:O} - MainWindow ctor start\n");
+
+    try
     {
         InitializeComponent();
-        Loaded += MainWindow_Loaded;
-        Closed += MainWindow_Closed;
+        File.AppendAllText(logFile, $"{DateTime.UtcNow:O} - InitializeComponent OK\n");
+    }
+    catch (Exception ex)
+    {
+        File.AppendAllText(logFile, $"{DateTime.UtcNow:O} - InitializeComponent FAILED: {ex}\n");
+        throw;
     }
 
+    Loaded += MainWindow_Loaded;
+    Closed += MainWindow_Closed;
+}
+
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
+{
+    File.AppendAllText(
+        Path.Combine(Path.GetTempPath(), "pearl-startup.txt"),
+        $"{DateTime.UtcNow:O} - MainWindow_Loaded entered\n"
+    );
+    
+    var bootSw = System.Diagnostics.Stopwatch.StartNew();
+    ApplyDarkTitleBar();
+    StartVidlinkProxyListener();
+
+    try
     {
-        ApplyDarkTitleBar();
-        StartVidlinkProxyListener();
+        string userDataFolder = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Pearl",
+            "WebView2Profile"
+        );
+        Directory.CreateDirectory(userDataFolder);
 
-        try
+        var env = await CoreWebView2Environment.CreateAsync(
+            browserExecutableFolder: null,
+            userDataFolder: userDataFolder
+        );
+        await WebUI.EnsureCoreWebView2Async(env);
+        TorrentEngine.LogPerf($"[PERF] WebView2 ready at {bootSw.ElapsedMilliseconds}ms");
+
+        WebUI.CoreWebView2.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.None;
+
+        WebUI.CoreWebView2.NewWindowRequested += (_, args) => args.Handled = true;
+        WebUI.CoreWebView2.NavigationStarting += (_, args) =>
         {
-            await WebUI.EnsureCoreWebView2Async();
-
-            WebUI.CoreWebView2.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.None;
-
-            WebUI.CoreWebView2.NewWindowRequested += (_, args) => args.Handled = true;
-            WebUI.CoreWebView2.NavigationStarting += (_, args) =>
+            if (!args.Uri.StartsWith("http://127.0.0.1:5173") && !args.Uri.StartsWith("https://pearl.local"))
             {
-                if (!args.Uri.StartsWith("http://127.0.0.1:5173") && !args.Uri.StartsWith("https://pearl.local"))
-                {
-                    args.Cancel = true;
-                }
-            };
-
-            WebUI.CoreWebView2.WebMessageReceived += WebUI_WebMessageReceived;
-
-            string wwwrootPath = EnsureWwwrootExtracted();
-            if (File.Exists(Path.Combine(wwwrootPath, "index.html")))
-            {
-                WebUI.CoreWebView2.SetVirtualHostNameToFolderMapping(
-                    "pearl.local",
-                    wwwrootPath,
-                    CoreWebView2HostResourceAccessKind.Allow
-                );
-                WebUI.Source = new Uri("https://pearl.local/index.html");
+                args.Cancel = true;
             }
-            else
-            {
-                WebUI.Source = new Uri("http://127.0.0.1:5173");
-            }
+        };
 
+        WebUI.CoreWebView2.WebMessageReceived += WebUI_WebMessageReceived;
+
+        // Extract wwwroot off the UI thread so cold starts don't stall rendering
+        string wwwrootPath = await Task.Run(EnsureWwwrootExtracted);
+        if (File.Exists(Path.Combine(wwwrootPath, "index.html")))
+        {
+            WebUI.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                "pearl.local",
+                wwwrootPath,
+                CoreWebView2HostResourceAccessKind.Allow
+            );
+            WebUI.Source = new Uri("https://pearl.local/index.html");
+        }
+        else
+        {
+            WebUI.Source = new Uri("http://127.0.0.1:5173");
+        }
+
+        // Initialize LibVLC and TorrentEngine off the UI thread so startup doesn't freeze on slower disks/CPUs
+        await Task.Run(() =>
+        {
             LibVLCSharp.Shared.Core.Initialize();
             _libVLC = new LibVLC(
                 "--no-video-title-show",
@@ -302,42 +385,13 @@ public partial class MainWindow : Window
                 "--avcodec-threads=0",
                 "--aout=directsound"
             );
-
             _mediaPlayer = new MediaPlayer(_libVLC);
-            VideoPlayerView.MediaPlayer = _mediaPlayer;
-
             _torrentEngine = new TorrentEngine();
-            _torrentEngine.StatsUpdated += (speed, peers, progress) =>
-            {
-                Dispatcher.Invoke(() =>
-                {
-                    var json = JsonSerializer.Serialize(new
-                    {
-                        type = "STREAM_STATS",
-                        speed,
-                        peers,
-                        progress
-                    });
-                    WebUI.CoreWebView2?.PostWebMessageAsJson(json);
-                });
-            };
+        });
 
-            _statsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-            _statsTimer.Tick += (_, _) =>
-            {
-                _torrentEngine?.PollStats();
-                if (_mediaPlayer != null && _mediaPlayer.IsPlaying)
-                {
-                    var timeJson = JsonSerializer.Serialize(new
-                    {
-                        type = "TIME_UPDATE",
-                        currentMs = _mediaPlayer.Time,
-                        totalMs = _mediaPlayer.Length
-                    });
-                    WebUI.CoreWebView2?.PostWebMessageAsJson(timeJson);
-                }
-            };
-            _statsTimer.Start();
+        if (_mediaPlayer != null)
+        {
+            VideoPlayerView.MediaPlayer = _mediaPlayer;
 
             _mediaPlayer.Playing += (_, _) =>
             {
@@ -345,8 +399,8 @@ public partial class MainWindow : Window
                 _mediaPlayer.Volume = _currentVolume;
                 Dispatcher.Invoke(() =>
                 {
-                    var audioTracks = System.Linq.Enumerable.Select(_mediaPlayer.AudioTrackDescription, t => new { id = t.Id, name = t.Name });
-                    var subTracks = System.Linq.Enumerable.Select(_mediaPlayer.SpuDescription, t => new { id = t.Id, name = t.Name });
+                    var audioTracks = _mediaPlayer.AudioTrackDescription.Select(t => new { id = t.Id, name = t.Name });
+                    var subTracks = _mediaPlayer.SpuDescription.Select(t => new { id = t.Id, name = t.Name });
                     var tracksJson = JsonSerializer.Serialize(new
                     {
                         type = "TRACKS_LOADED",
@@ -361,268 +415,495 @@ public partial class MainWindow : Window
 
             _mediaPlayer.EncounteredError += (_, _) =>
             {
+                long gen = Volatile.Read(ref _playbackGeneration);
+                LogCrash("LibVLC_EncounteredError", detail: $"Generation={gen}");
+                PostPlaybackStatus("PLAYBACK_ERROR", gen, "LibVLC could not open that stream URL.");
                 Dispatcher.Invoke(() => MessageBox.Show("LibVLC could not open that stream URL.", "Stream Error"));
             };
         }
-        catch (Exception ex)
+
+        if (_torrentEngine != null)
         {
-            MessageBox.Show(ex.ToString(), "Pearl Startup Error");
+            _torrentEngine.StatsUpdated += (speed, peers, progress) =>
+            {
+                Dispatcher.InvokeAsync(() =>
+                {
+                    var json = JsonSerializer.Serialize(new
+                    {
+                        type = "STREAM_STATS",
+                        speed,
+                        peers,
+                        progress
+                    });
+                    WebUI.CoreWebView2?.PostWebMessageAsJson(json);
+                });
+            };
         }
+
+        _statsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        _statsTimer.Tick += (_, _) =>
+        {
+            _torrentEngine?.PollStats();
+            if (_mediaPlayer != null && _mediaPlayer.IsPlaying)
+            {
+                var timeJson = JsonSerializer.Serialize(new
+                {
+                    type = "TIME_UPDATE",
+                    currentMs = _mediaPlayer.Time,
+                    totalMs = _mediaPlayer.Length
+                });
+                WebUI.CoreWebView2?.PostWebMessageAsJson(timeJson);
+            }
+        };
+        _statsTimer.Start();
+
+        TorrentEngine.LogPerf($"[PERF] MainWindow_Loaded completed at {bootSw.ElapsedMilliseconds}ms");
+    }
+    catch (Exception ex)
+    {
+        LogCrash("MainWindow_Loaded", ex);
+        MessageBox.Show(ex.ToString(), "Pearl Startup Error");
+    }
+}
+    private CancellationToken BeginPlaybackGeneration(out long generation)
+    {
+        generation = Interlocked.Increment(ref _playbackGeneration);
+
+        CancellationTokenSource? oldCts = Interlocked.Exchange(ref _playCts, null);
+        if (oldCts != null)
+        {
+            try { oldCts.Cancel(); } catch { }
+            oldCts.Dispose();
+        }
+
+        var nextCts = new CancellationTokenSource();
+        _playCts = nextCts;
+        return nextCts.Token;
+    }
+
+    private bool IsCurrentPlaybackGeneration(long generation, CancellationToken token)
+    {
+        return !token.IsCancellationRequested &&
+               Volatile.Read(ref _playbackGeneration) == generation;
+    }
+
+    private async Task StopMediaOffUiThreadAsync()
+    {
+        Media? oldMedia = _currentMedia;
+        _currentMedia = null;
+        MediaPlayer? player = _mediaPlayer;
+
+        await Task.Run(() =>
+        {
+            try
+            {
+                if (player != null && (player.IsPlaying || player.Media != null))
+                {
+                    player.Stop();
+                }
+            }
+            catch { }
+
+            if (oldMedia != null)
+            {
+                try { oldMedia.Dispose(); } catch { }
+            }
+        });
+    }
+
+    private void PostPlaybackStatus(string type, long generation, string message)
+    {
+        string json = JsonSerializer.Serialize(new
+        {
+            type,
+            generation,
+            message
+        });
+
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            WebUI.CoreWebView2?.PostWebMessageAsJson(json);
+        });
     }
 
     private async void WebUI_WebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
-        var raw = e.TryGetWebMessageAsString();
-        if (string.IsNullOrWhiteSpace(raw)) return;
-
-        using var doc = JsonDocument.Parse(raw);
-        var root = doc.RootElement;
-        var action = root.GetProperty("action").GetString();
-
-        switch (action)
-        {
-            case "PLAY_STREAM":
-                _playCts?.Cancel();
-                try { await _activePlayTask; } catch { }
-
-                int season = root.TryGetProperty("season", out var sProp) && sProp.ValueKind == JsonValueKind.Number
-                    ? sProp.GetInt32()
-                    : 1;
-                int episode = root.TryGetProperty("episode", out var eProp) && eProp.ValueKind == JsonValueKind.Number
-                    ? eProp.GetInt32()
-                    : 1;
-
-                if (root.TryGetProperty("uris", out var urisProp) && urisProp.ValueKind == JsonValueKind.Array)
-                {
-                    var uriList = System.Linq.Enumerable.ToList(
-                        System.Linq.Enumerable.Where(
-                            System.Linq.Enumerable.Select(urisProp.EnumerateArray(), x => x.GetString() ?? ""),
-                            s => !string.IsNullOrWhiteSpace(s)
-                        )
-                    );
-                    _activePlayTask = StartPlaybackAsync(uriList, season, episode);
-                }
-                else
-                {
-                    var uri = root.GetProperty("uri").GetString() ?? "";
-                    _activePlayTask = StartPlaybackAsync(new[] { uri }, season, episode);
-                }
-                await _activePlayTask;
-                break;
-
-            case "PAUSE_STREAM":
-                _mediaPlayer?.SetPause(true);
-                break;
-
-            case "RESUME_STREAM":
-                _mediaPlayer?.SetPause(false);
-                break;
-
-            case "STOP_STREAM":
-                await StopPlaybackAsync();
-                break;
-
-            case "LOG":
-                var level = root.GetProperty("level").GetString();
-                var message = root.GetProperty("message").GetString();
-                Console.WriteLine($"[{level}] {message}");
-                break;
-
-            case "FETCH_URL":
-                var requestId = root.GetProperty("requestId").GetString();
-                var targetUrl = root.GetProperty("url").GetString() ?? "";
-                _ = System.Threading.Tasks.Task.Run(async () =>
-                {
-                    try
-                    {
-                        var body = await _http.GetStringAsync(targetUrl);
-                        Dispatcher.Invoke(() =>
-                        {
-                            var reply = JsonSerializer.Serialize(new { type = "FETCH_RESULT", requestId, ok = true, body });
-                            WebUI.CoreWebView2?.PostWebMessageAsJson(reply);
-                        });
-                    }
-                    catch (Exception ex)
-                    {
-                        Dispatcher.Invoke(() =>
-                        {
-                            var reply = JsonSerializer.Serialize(new { type = "FETCH_RESULT", requestId, ok = false, error = ex.Message });
-                            WebUI.CoreWebView2?.PostWebMessageAsJson(reply);
-                        });
-                    }
-                });
-                break;
-
-            case "SEEK_STREAM":
-                if (_mediaPlayer != null && root.TryGetProperty("position", out var posProp))
-                {
-                    _mediaPlayer.Position = (float)posProp.GetDouble();
-                }
-                break;
-
-            case "SET_AUDIO_TRACK":
-                if (_mediaPlayer != null && root.TryGetProperty("trackId", out var audProp))
-                {
-                    _mediaPlayer.SetAudioTrack(audProp.GetInt32());
-                }
-                break;
-
-            case "SET_SUB_TRACK":
-                if (_mediaPlayer != null && root.TryGetProperty("trackId", out var subProp))
-                {
-                    _mediaPlayer.SetSpu(subProp.GetInt32());
-                }
-                break;
-
-            case "TOGGLE_FULLSCREEN":
-                ToggleFullscreen();
-                break;
-
-            case "SET_VOLUME":
-                if (_mediaPlayer != null && root.TryGetProperty("volume", out var volProp))
-                {
-                    double rawVol = volProp.ValueKind == JsonValueKind.Number
-                        ? volProp.GetDouble()
-                        : double.TryParse(volProp.GetString(), out var parsed) ? parsed : 100;
-
-                    _currentVolume = Math.Clamp((int)Math.Round(rawVol), 0, 100);
-                    _mediaPlayer.Mute = _currentVolume == 0;
-                    _mediaPlayer.Volume = _currentVolume;
-                }
-                break;
-
-            case "POST_URL":
-                var postReqId = root.GetProperty("requestId").GetString();
-                var postUrl = root.GetProperty("url").GetString() ?? "";
-                var postBody = root.GetProperty("body").GetString() ?? "";
-                _ = System.Threading.Tasks.Task.Run(async () =>
-                {
-                    try
-                    {
-                        using var content = new System.Net.Http.StringContent(postBody, System.Text.Encoding.UTF8, "application/json");
-                        using var resp = await _http.PostAsync(postUrl, content);
-                        var respText = await resp.Content.ReadAsStringAsync();
-                        Dispatcher.Invoke(() =>
-                        {
-                            var reply = JsonSerializer.Serialize(new { type = "FETCH_RESULT", requestId = postReqId, ok = resp.IsSuccessStatusCode, body = respText });
-                            WebUI.CoreWebView2?.PostWebMessageAsJson(reply);
-                        });
-                    }
-                    catch (Exception ex)
-                    {
-                        Dispatcher.Invoke(() =>
-                        {
-                            var reply = JsonSerializer.Serialize(new { type = "FETCH_RESULT", requestId = postReqId, ok = false, error = ex.Message });
-                            WebUI.CoreWebView2?.PostWebMessageAsJson(reply);
-                        });
-                    }
-                });
-                break;
-
-            case "PREFETCH_STREAMS":
-                if (_torrentEngine != null && root.TryGetProperty("uris", out var urisEl) && urisEl.ValueKind == JsonValueKind.Array)
-                {
-                    var uris = urisEl.EnumerateArray()
-                        .Select(x => x.GetString())
-                        .Where(s => !string.IsNullOrEmpty(s))
-                        .Select(s => s!)
-                        .ToList();
-                    int prefetchSeason = root.TryGetProperty("season", out var pfSeasonProp) && pfSeasonProp.ValueKind == JsonValueKind.Number
-                        ? pfSeasonProp.GetInt32()
-                        : 1;
-                    int prefetchEpisode = root.TryGetProperty("episode", out var pfEpisodeProp) && pfEpisodeProp.ValueKind == JsonValueKind.Number
-                        ? pfEpisodeProp.GetInt32()
-                        : 1;
-                    _ = _torrentEngine.PrefetchMagnetsAsync(uris, prefetchSeason, prefetchEpisode);
-                }
-                break;
-        }
-    }
-
-    private async System.Threading.Tasks.Task StartPlaybackAsync(
-        System.Collections.Generic.IReadOnlyList<string> uris,
-        int season = 1,
-        int episode = 1)
-    {
-        if (_libVLC == null || _mediaPlayer == null || _torrentEngine == null || uris.Count == 0) return;
-
-        _playCts?.Cancel();
-        _playCts = new CancellationTokenSource();
-
-        _mediaPlayer.Stop();
-        _currentMedia?.Dispose();
-        _currentMedia = null;
-
-        VideoPlayerView.Visibility = Visibility.Visible;
-        WebUI.DefaultBackgroundColor = System.Drawing.Color.Transparent;
-        _statsTimer?.Start();
-
         try
         {
-            string primaryUri = uris[0];
+            var raw = e.TryGetWebMessageAsString();
+            if (string.IsNullOrWhiteSpace(raw)) return;
 
-            if (uris.Count > 1 && primaryUri.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase))
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            var action = root.TryGetProperty("action", out var actionProp) ? actionProp.GetString() : null;
+
+            switch (action)
             {
-                Stream stream = await _torrentEngine.StartBestMagnetStreamAsync(uris, season, episode, _playCts.Token);
-                _currentMedia = new Media(_libVLC, new StreamMediaInput(stream));
-                _currentMedia.AddOption(":file-caching=500");
-            }
-            else if (primaryUri.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase))
-            {
-                Stream stream = await _torrentEngine.StartMagnetStreamAsync(primaryUri, season, episode, _playCts.Token);
-                _currentMedia = new Media(_libVLC, new StreamMediaInput(stream));
-                _currentMedia.AddOption(":file-caching=500");
-            }
-            else if (primaryUri.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) || primaryUri.Contains(".mp4", StringComparison.OrdinalIgnoreCase))
-            {
-                _currentMedia = new Media(_libVLC, new Uri(primaryUri));
-            }
-            else
-            {
-                var sniffed = await _sniffer.ExtractAsync(primaryUri, _playCts.Token);
-                _currentMedia = new Media(_libVLC, new Uri(sniffed.MediaUrl));
-                if (!string.IsNullOrEmpty(sniffed.Referer))
+                case "CHECK_UPDATE":
+                    try
+                    {
+                        var result = await UpdateService.CheckForUpdateAsync();
+                        var statusJson = JsonSerializer.Serialize(new
+                        {
+                            type = "UPDATE_STATUS",
+                            available = result.Available,
+                            currentVersion = result.CurrentVersion,
+                            latestVersion = result.LatestVersion,
+                            releaseNotes = result.ReleaseNotes,
+                            downloadUrl = result.DownloadUrl,
+                            error = result.Error
+                        });
+                        await Dispatcher.InvokeAsync(() =>
+                        {
+                            WebUI.CoreWebView2?.PostWebMessageAsJson(statusJson);
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        var errorJson = JsonSerializer.Serialize(new
+                        {
+                            type = "UPDATE_STATUS",
+                            available = false,
+                            error = ex.Message
+                        });
+                        await Dispatcher.InvokeAsync(() =>
+                        {
+                            WebUI.CoreWebView2?.PostWebMessageAsJson(errorJson);
+                        });
+                    }
+                    break;
+
+                case "INSTALL_UPDATE":
+                    var downloadUrl = root.TryGetProperty("downloadUrl", out var dlProp)
+                        ? (dlProp.GetString() ?? "")
+                        : "";
+                    await UpdateService.DownloadAndInstallAsync(downloadUrl, percent =>
+                    {
+                        var progressJson = JsonSerializer.Serialize(new
+                        {
+                            type = "UPDATE_PROGRESS",
+                            percent
+                        });
+                        _ = Dispatcher.InvokeAsync(() =>
+                        {
+                            WebUI.CoreWebView2?.PostWebMessageAsJson(progressJson);
+                        });
+                    });
+                    break;
+
+                case "PLAY_STREAM":
                 {
-                    _currentMedia.AddOption($":http-referrer={sniffed.Referer}");
+                    int season = root.TryGetProperty("season", out var sProp) && sProp.ValueKind == JsonValueKind.Number
+                        ? sProp.GetInt32()
+                        : 1;
+                    int episode = root.TryGetProperty("episode", out var eProp) && eProp.ValueKind == JsonValueKind.Number
+                        ? eProp.GetInt32()
+                        : 1;
+
+                    var uriList = new List<string>();
+                    if (root.TryGetProperty("uris", out var urisProp) && urisProp.ValueKind == JsonValueKind.Array)
+                    {
+                        uriList.AddRange(urisProp.EnumerateArray()
+                            .Select(x => x.GetString() ?? "")
+                            .Where(s => !string.IsNullOrWhiteSpace(s)));
+                    }
+                    else if (root.TryGetProperty("uri", out var singleUriProp))
+                    {
+                        var singleUri = singleUriProp.GetString() ?? "";
+                        if (!string.IsNullOrWhiteSpace(singleUri))
+                            uriList.Add(singleUri);
+                    }
+
+                    // Queue immediately off the UI thread so clicking a torrent never freezes WebView2
+                    _activePlayTask = QueuePlaybackAsync(uriList, season, episode);
+                    break;
                 }
+
+                case "PAUSE_STREAM":
+                    _mediaPlayer?.SetPause(true);
+                    break;
+
+                case "RESUME_STREAM":
+                    _mediaPlayer?.SetPause(false);
+                    break;
+
+                case "STOP_STREAM":
+                    await StopPlaybackAsync();
+                    break;
+
+                case "LOG":
+                    var level = root.GetProperty("level").GetString();
+                    var message = root.GetProperty("message").GetString();
+                    Console.WriteLine($"[{level}] {message}");
+                    break;
+
+                case "FETCH_URL":
+                    var requestId = root.GetProperty("requestId").GetString();
+                    var targetUrl = root.GetProperty("url").GetString() ?? "";
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var body = await _http.GetStringAsync(targetUrl);
+                            Dispatcher.Invoke(() =>
+                            {
+                                var reply = JsonSerializer.Serialize(new { type = "FETCH_RESULT", requestId, ok = true, body });
+                                WebUI.CoreWebView2?.PostWebMessageAsJson(reply);
+                            });
+                        }
+                        catch (Exception ex)
+                        {
+                            Dispatcher.Invoke(() =>
+                            {
+                                var reply = JsonSerializer.Serialize(new { type = "FETCH_RESULT", requestId, ok = false, error = ex.Message });
+                                WebUI.CoreWebView2?.PostWebMessageAsJson(reply);
+                            });
+                        }
+                    });
+                    break;
+
+                case "SEEK_STREAM":
+                    if (_mediaPlayer != null && root.TryGetProperty("position", out var posProp))
+                    {
+                        _mediaPlayer.Position = (float)posProp.GetDouble();
+                    }
+                    break;
+
+                case "SET_AUDIO_TRACK":
+                    if (_mediaPlayer != null && root.TryGetProperty("trackId", out var audProp))
+                    {
+                        _mediaPlayer.SetAudioTrack(audProp.GetInt32());
+                    }
+                    break;
+
+                case "SET_SUB_TRACK":
+                    if (_mediaPlayer != null && root.TryGetProperty("trackId", out var subProp))
+                    {
+                        _mediaPlayer.SetSpu(subProp.GetInt32());
+                    }
+                    break;
+
+                case "TOGGLE_FULLSCREEN":
+                    ToggleFullscreen();
+                    break;
+
+                case "SET_VOLUME":
+                    if (_mediaPlayer != null && root.TryGetProperty("volume", out var volProp))
+                    {
+                        double rawVol = volProp.ValueKind == JsonValueKind.Number
+                            ? volProp.GetDouble()
+                            : double.TryParse(volProp.GetString(), out var parsed) ? parsed : 100;
+
+                        _currentVolume = Math.Clamp((int)Math.Round(rawVol), 0, 100);
+                        _mediaPlayer.Mute = _currentVolume == 0;
+                        _mediaPlayer.Volume = _currentVolume;
+                    }
+                    break;
+
+                case "POST_URL":
+                    var postReqId = root.GetProperty("requestId").GetString();
+                    var postUrl = root.GetProperty("url").GetString() ?? "";
+                    var postBody = root.GetProperty("body").GetString() ?? "";
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            using var content = new StringContent(postBody, Encoding.UTF8, "application/json");
+                            using var resp = await _http.PostAsync(postUrl, content);
+                            var respText = await resp.Content.ReadAsStringAsync();
+                            Dispatcher.Invoke(() =>
+                            {
+                                var reply = JsonSerializer.Serialize(new { type = "FETCH_RESULT", requestId = postReqId, ok = resp.IsSuccessStatusCode, body = respText });
+                                WebUI.CoreWebView2?.PostWebMessageAsJson(reply);
+                            });
+                        }
+                        catch (Exception ex)
+                        {
+                            Dispatcher.Invoke(() =>
+                            {
+                                var reply = JsonSerializer.Serialize(new { type = "FETCH_RESULT", requestId = postReqId, ok = false, error = ex.Message });
+                                WebUI.CoreWebView2?.PostWebMessageAsJson(reply);
+                            });
+                        }
+                    });
+                    break;
+
+                case "PREFETCH_STREAMS":
+                    if (_torrentEngine != null && root.TryGetProperty("uris", out var urisEl) && urisEl.ValueKind == JsonValueKind.Array)
+                    {
+                        var uris = urisEl.EnumerateArray()
+                            .Select(x => x.GetString())
+                            .Where(s => !string.IsNullOrEmpty(s))
+                            .Select(s => s!)
+                            .ToList();
+                        int prefetchSeason = root.TryGetProperty("season", out var pfSeasonProp) && pfSeasonProp.ValueKind == JsonValueKind.Number
+                            ? pfSeasonProp.GetInt32()
+                            : 1;
+                        int prefetchEpisode = root.TryGetProperty("episode", out var pfEpisodeProp) && pfEpisodeProp.ValueKind == JsonValueKind.Number
+                            ? pfEpisodeProp.GetInt32()
+                            : 1;
+                        _ = _torrentEngine.PrefetchMagnetsAsync(uris, prefetchSeason, prefetchEpisode);
+                    }
+                    break;
             }
-
-            // [PERF] One-shot: time from Play() to the first Playing event
-            var player = _mediaPlayer;
-            if (_perfFirstPlayingHandler != null)
-            {
-                player.Playing -= _perfFirstPlayingHandler;
-                _perfFirstPlayingHandler = null;
-            }
-
-            var playSw = new System.Diagnostics.Stopwatch();
-            EventHandler<EventArgs>? onFirstPlaying = null;
-            onFirstPlaying = (_, _) =>
-            {
-                player.Playing -= onFirstPlaying;
-                _perfFirstPlayingHandler = null;
-                TorrentEngine.LogPerf($"[PERF] LibVLC Playing fired {playSw.ElapsedMilliseconds}ms after Play()");
-            };
-            _perfFirstPlayingHandler = onFirstPlaying;
-            player.Playing += onFirstPlaying;
-
-            playSw.Start();
-            _mediaPlayer.Play(_currentMedia);
         }
-        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, "Playback Error");
+            LogCrash("WebMessageReceived", ex);
         }
     }
 
-    private async System.Threading.Tasks.Task StopPlaybackAsync()
+    private Task QueuePlaybackAsync(
+        IReadOnlyList<string> uris,
+        int season,
+        int episode)
     {
-        _playCts?.Cancel();
+        if (_libVLC == null || _mediaPlayer == null || _torrentEngine == null || uris.Count == 0)
+            return Task.CompletedTask;
+
+        CancellationToken requestToken = BeginPlaybackGeneration(out long generation);
+        PostPlaybackStatus("PLAYBACK_LOADING", generation, "Connecting to stream...");
+
+        return Task.Run(async () =>
+        {
+            // 40-second ceiling for torrent metadata/peer discovery so dead swarms never spin forever
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(requestToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(40));
+            CancellationToken effectiveToken = timeoutCts.Token;
+
+            try
+            {
+                await _playbackTransitionLock.WaitAsync(requestToken);
+                try
+                {
+                    if (!IsCurrentPlaybackGeneration(generation, requestToken))
+                        return;
+
+                    await StopMediaOffUiThreadAsync();
+
+                    if (!IsCurrentPlaybackGeneration(generation, requestToken))
+                        return;
+
+                    string primaryUri = uris[0];
+                    Media? nextMedia = null;
+
+                    if (uris.Count > 1 && primaryUri.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Stream stream = await _torrentEngine.StartBestMagnetStreamAsync(uris, season, episode, effectiveToken);
+                        if (!IsCurrentPlaybackGeneration(generation, requestToken)) return;
+
+                        nextMedia = new Media(_libVLC, new StreamMediaInput(stream));
+                        nextMedia.AddOption(":file-caching=500");
+                    }
+                    else if (primaryUri.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Stream stream = await _torrentEngine.StartMagnetStreamAsync(primaryUri, season, episode, effectiveToken);
+                        if (!IsCurrentPlaybackGeneration(generation, requestToken)) return;
+
+                        nextMedia = new Media(_libVLC, new StreamMediaInput(stream));
+                        nextMedia.AddOption(":file-caching=500");
+                    }
+                    else if (primaryUri.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                             primaryUri.Contains(".mp4", StringComparison.OrdinalIgnoreCase))
+                    {
+                        nextMedia = new Media(_libVLC, new Uri(primaryUri));
+                    }
+                    else
+                    {
+                        var sniffed = await _sniffer.ExtractAsync(primaryUri, effectiveToken);
+                        if (!IsCurrentPlaybackGeneration(generation, requestToken)) return;
+
+                        nextMedia = new Media(_libVLC, new Uri(sniffed.MediaUrl));
+                        if (!string.IsNullOrEmpty(sniffed.Referer))
+                        {
+                            nextMedia.AddOption($":http-referrer={sniffed.Referer}");
+                        }
+                    }
+
+                    if (!IsCurrentPlaybackGeneration(generation, requestToken) || nextMedia == null)
+                    {
+                        nextMedia?.Dispose();
+                        return;
+                    }
+
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        if (!IsCurrentPlaybackGeneration(generation, requestToken))
+                        {
+                            nextMedia.Dispose();
+                            return;
+                        }
+
+                        _currentMedia = nextMedia;
+                        VideoPlayerView.Visibility = Visibility.Visible;
+                        WebUI.DefaultBackgroundColor = System.Drawing.Color.Transparent;
+                        _statsTimer?.Start();
+
+                        var player = _mediaPlayer;
+                        if (_perfFirstPlayingHandler != null)
+                        {
+                            player.Playing -= _perfFirstPlayingHandler;
+                            _perfFirstPlayingHandler = null;
+                        }
+
+                        var playSw = new System.Diagnostics.Stopwatch();
+                        EventHandler<EventArgs>? onFirstPlaying = null;
+                        onFirstPlaying = (_, _) =>
+                        {
+                            player.Playing -= onFirstPlaying;
+                            _perfFirstPlayingHandler = null;
+                            TorrentEngine.LogPerf($"[PERF] LibVLC Playing fired {playSw.ElapsedMilliseconds}ms after Play()");
+                        };
+                        _perfFirstPlayingHandler = onFirstPlaying;
+                        player.Playing += onFirstPlaying;
+
+                        playSw.Start();
+                        player.Play(_currentMedia);
+                    });
+                }
+                finally
+                {
+                    _playbackTransitionLock.Release();
+                }
+            }
+            catch (OperationCanceledException) when (!requestToken.IsCancellationRequested)
+            {
+                LogCrash("TorrentTimeout", detail: $"Generation={generation}, Season={season}, Episode={episode}");
+                if (_torrentEngine != null)
+                {
+                    try { await _torrentEngine.StopCurrentAsync(); } catch { }
+                }
+                if (Volatile.Read(ref _playbackGeneration) == generation)
+                {
+                    PostPlaybackStatus(
+                        "PLAYBACK_ERROR",
+                        generation,
+                        "Timed out after 40s waiting for torrent metadata or peers.");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Superseded by a newer stream/torrent selection or stop request
+            }
+            catch (Exception ex)
+            {
+                LogCrash("QueuePlaybackAsync", ex, $"Generation={generation}");
+                if (Volatile.Read(ref _playbackGeneration) == generation)
+                {
+                    PostPlaybackStatus("PLAYBACK_ERROR", generation, ex.Message);
+                    await Dispatcher.InvokeAsync(() => MessageBox.Show(ex.Message, "Playback Error"));
+                }
+            }
+        }, CancellationToken.None);
+    }
+
+    private async Task StopPlaybackAsync()
+    {
+        BeginPlaybackGeneration(out long generation);
+        PostPlaybackStatus("PLAYBACK_STOPPED", generation, "Stopped");
+
         _statsTimer?.Stop();
-        _mediaPlayer?.Stop();
-        _currentMedia?.Dispose();
-        _currentMedia = null;
+        await StopMediaOffUiThreadAsync();
 
         if (_torrentEngine != null)
         {
@@ -636,6 +917,8 @@ public partial class MainWindow : Window
 
     private async void MainWindow_Closed(object? sender, EventArgs e)
     {
+        BeginPlaybackGeneration(out _);
+
         try
         {
             _vidlinkListenerCts?.Cancel();

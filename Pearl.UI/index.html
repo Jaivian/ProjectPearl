@@ -19,13 +19,22 @@
           <button class="tab" data-category="movie">Movies</button>
           <button class="tab" data-category="tv">TV Shows</button>
           <button class="tab" data-category="anime">Anime</button>
+          <!--
           <button class="tab" data-category="sports">Sports</button>
           <button class="tab" data-category="livetv">Live TV</button>
+          -->
+          <button class="tab" data-category="favorites">Favorites</button>
+          <button class="tab" data-category="history">History</button>
         </nav>
 
         <div class="search-box">
+          <button id="btn-updates" class="tab update-btn" style="border: 1px solid var(--border);" title="Check for Updates">
+            <span>Updates</span>
+            <span id="update-version-badge" class="version-badge">v1.0.4</span>
+            <span id="update-dot" class="update-dot hidden" aria-hidden="true"></span>
+          </button>
           <button id="btn-sources" class="tab" style="border: 1px solid var(--border);">⚙ Sources</button>
-          <button id="btn-test-stream" class="tab" style="border: 1px solid var(--accent); color: var(--accent);">▶ Test Player</button>
+          <!-- <button id="btn-test-stream" class="tab" style="border: 1px solid var(--accent); color: var(--accent);">▶ Test Player</button> -->
           <input type="text" id="search-input" placeholder="Search titles..." autocomplete="off" />
         </div>
       </header>
@@ -45,18 +54,21 @@
     </dialog>
 
     <!-- Optional Chromium IFrame Player -->
-   <iframe
+    <iframe
       id="embed-iframe"
       allow="autoplay; fullscreen; encrypted-media"
-      referrerpolicy="no-referrer"
+      referrerpolicy="strict-origin-when-cross-origin"
       style="display: none; position: fixed; inset: 0; width: 100%; height: 100%; border: none; background: #000; z-index: 10;"
     ></iframe>
 
     <!-- Transparent Auto-Hiding Video Player HUD -->
     <div id="player-overlay" class="player-overlay hidden">
-     <div class="hud-top">
+      <div class="hud-top">
         <div style="display: flex; align-items: center; gap: 10px;">
           <button id="btn-back" class="hud-btn">← Back to Browse</button>
+          <button id="btn-return-episodes" class="hud-btn" title="Return to episode list">
+            🏠 Return to episode list
+          </button>
           <button id="btn-player-mode" class="hud-btn" title="Switch between Native LibVLC and IFrame Mode">
             Mode: Native
           </button>
@@ -81,11 +93,13 @@
         <div class="controls-row">
           <div class="controls-left">
             <button id="btn-play-pause" class="hud-btn primary">❚❚</button>
+            <span id="time-display">00:00 / 00:00</span>
             <div class="volume-group">
               <button id="btn-mute" class="hud-btn" title="Mute (M)">🔊</button>
               <input id="volume-slider" type="range" min="0" max="100" value="100" aria-label="Volume" />
             </div>
-            <span id="time-display">00:00 / 00:00</span>
+            <button id="btn-prev-ep" class="hud-btn" title="Previous Episode">⏮ Previous</button>
+            <button id="btn-next-ep" class="hud-btn" title="Next Episode">Next ⏭</button>
           </div>
           <div class="controls-right" style="display: flex; gap: 10px; align-items: center;">
             <select id="audio-track-select" class="hud-select" title="Audio Track">

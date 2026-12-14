@@ -1,6 +1,6 @@
 [Setup]
 AppName=Pearl
-AppVersion=1.0.0
+AppVersion=1.0.4
 AppPublisher=Pearl
 DefaultDirName={localappdata}\Programs\Pearl
 DefaultGroupName=Pearl
@@ -28,4 +28,4 @@ Name: "{group}\Pearl"; Filename: "{app}\Pearl.exe"
 Name: "{autodesktop}\Pearl"; Filename: "{app}\Pearl.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\Pearl.exe"; Description: "{cm:LaunchProgram,Pearl}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Pearl.exe"; Description: "{cm:LaunchProgram,Pearl}"; Flags: nowait postinstall

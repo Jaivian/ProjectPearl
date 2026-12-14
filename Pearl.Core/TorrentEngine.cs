@@ -113,7 +113,6 @@ public class TorrentEngine : IAsyncDisposable
                 string hash = parsed.InfoHashes.V1OrV2.ToHex();
                 if (_warmManagers.TryGetValue(hash, out var existingMgr))
                 {
-                    // Already warm: re-aim the priorities in case the selected episode changed
                     _ = PrioritizeWarmManagerAsync(existingMgr, hash, season, episode, candidate.FileIdx, prefetchSw, ct);
                     continue;
                 }
@@ -212,13 +211,12 @@ public class TorrentEngine : IAsyncDisposable
                 // Clean up any leftover warm managers not part of this race
                 await ClearWarmManagersAsync();
 
-                // [PERF] One first-payload watcher per contender, tied to raceCts so losers stop the instant the race ends
                 var payloadWatchers = contenders.ToDictionary(
                     c => c.Hash,
                     c => LogFirstPayloadWhenReady(c.Manager, perfSw, $"Race[{c.Hash[..8]}]", raceCts.Token),
                     StringComparer.OrdinalIgnoreCase);
 
-                var firstReady = await Task.WhenAny(contenders.Select(async c =>
+                var pendingRaceTasks = contenders.Select(async c =>
                 {
                     string raceLabel = $"Race[{c.Hash[..8]}]";
 
@@ -234,7 +232,6 @@ public class TorrentEngine : IAsyncDisposable
                         await c.Manager.SetFilePriorityAsync(f, f == targetFile ? Priority.Highest : Priority.DoNotDownload);
                     }
 
-                    // Win early only on a genuinely fast swarm, otherwise only after the settle delay with real payload bytes
                     var sw = System.Diagnostics.Stopwatch.StartNew();
                     while (!raceCts.IsCancellationRequested)
                     {
@@ -249,26 +246,52 @@ public class TorrentEngine : IAsyncDisposable
                     }
 
                     return c;
-                }));
+                }).ToList();
 
-                // Stop every race loop the instant the first contender finishes
+                (TorrentManager Manager, string Hash)? winner = null;
+
+                while (pendingRaceTasks.Count > 0)
+                {
+                    Task<(TorrentManager Manager, string Hash)> completedTask = await Task.WhenAny(pendingRaceTasks);
+                    pendingRaceTasks.Remove(completedTask);
+
+                    if (completedTask.Status == TaskStatus.RanToCompletion)
+                    {
+                        winner = await completedTask;
+                        break;
+                    }
+
+                    // Observe exceptions on failed/cancelled contenders so TaskScheduler never sees unobserved faults
+                    _ = completedTask.Exception;
+                }
+
+                // Stop every remaining race loop the instant a winner is chosen
                 raceCts.Cancel();
-                var winner = await firstReady;
 
-                // The winner's watcher was cancelled with the race; re-arm it so its first-payload time is still logged
-                if (!await payloadWatchers[winner.Hash])
-                    _ = LogFirstPayloadWhenReady(winner.Manager, perfSw, $"Race[{winner.Hash[..8]}]", ct);
+                // Observe remaining unfinished race tasks so none fault unobserved
+                _ = Task.WhenAll(pendingRaceTasks).ContinueWith(
+                    t => _ = t.Exception,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
 
-                // Rank the runners-up (fastest first) BEFORE tearing them down, for the stall fallback below
+                if (winner == null)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    throw new TimeoutException("No torrent contender became ready with metadata or peers in time.");
+                }
+
+                var chosenWinner = winner.Value;
+
+                if (payloadWatchers.TryGetValue(chosenWinner.Hash, out var winnerWatcher) && !await winnerWatcher)
+                    _ = LogFirstPayloadWhenReady(chosenWinner.Manager, perfSw, $"Race[{chosenWinner.Hash[..8]}]", ct);
+
                 var fallbackHashes = contenders
-                    .Where(c => c.Manager != winner.Manager)
+                    .Where(c => c.Manager != chosenWinner.Manager)
                     .OrderByDescending(c => c.Manager.Monitor.DownloadRate)
                     .ThenByDescending(c => c.Manager.Monitor.DataBytesReceived)
                     .Select(c => c.Hash)
                     .ToList();
 
-                // Stop and remove every loser BEFORE CreateStreamAsync runs on the winner
-                foreach (var loser in contenders.Where(c => c.Manager != winner.Manager))
+                foreach (var loser in contenders.Where(c => c.Manager != chosenWinner.Manager))
                 {
                     try
                     {
@@ -278,10 +301,10 @@ public class TorrentEngine : IAsyncDisposable
                     catch { }
                 }
 
-                _activeManager = winner.Manager;
-                _activeInfoHash = winner.Hash;
+                _activeManager = chosenWinner.Manager;
+                _activeInfoHash = chosenWinner.Hash;
                 _stoppedSeeding = false;
-                string currentHash = winner.Hash;
+                string currentHash = chosenWinner.Hash;
 
                 while (true)
                 {
@@ -290,7 +313,7 @@ public class TorrentEngine : IAsyncDisposable
                     if (stream != null)
                     {
                         _activeVideoStream = stream;
-                        LogPerf($"[PERF] Race[{currentHash[..8]}]: CreateStreamAsync finished at {perfSw.ElapsedMilliseconds}ms ({(currentHash == winner.Hash ? "winner" : "fallback")})");
+                        LogPerf($"[PERF] Race[{currentHash[..8]}]: CreateStreamAsync finished at {perfSw.ElapsedMilliseconds}ms ({(currentHash == chosenWinner.Hash ? "winner" : "fallback")})");
                         return stream;
                     }
 
@@ -377,7 +400,11 @@ public class TorrentEngine : IAsyncDisposable
 
         bool hadMetadata = _activeManager.HasMetadata;
         if (!_activeManager.HasMetadata)
-            await _activeManager.WaitForMetadataAsync(ct);
+        {
+            using var metaCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            metaCts.CancelAfter(TimeSpan.FromSeconds(15));
+            await _activeManager.WaitForMetadataAsync(metaCts.Token);
+        }
         LogPerf($"[PERF] Single[{hash[..8]}]: metadata ready at {perfSw.ElapsedMilliseconds}ms (already had metadata: {hadMetadata})");
 
         var videoFile = SelectVideoFile(_activeManager.Files, season, episode, fileIdx);
@@ -459,7 +486,7 @@ public class TorrentEngine : IAsyncDisposable
             if (!mgr.HasMetadata)
             {
                 using var metaCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                metaCts.CancelAfter(TimeSpan.FromSeconds(90));
+                metaCts.CancelAfter(TimeSpan.FromSeconds(45));
                 await mgr.WaitForMetadataAsync(metaCts.Token);
             }
 

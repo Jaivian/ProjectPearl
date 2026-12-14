@@ -15,6 +15,33 @@ import {
   type EpisodeInfo
 } from './api';
 import { deleteSource, getEmbedStreams, getOutOfBoxStreams, getSavedSources, saveSource } from './stream';
+import {
+  clearWatchHistory,
+  episodeProgressKey,
+  formatWatchDuration,
+  getFavorites,
+  getWatchHistoryEntry,
+  getWatchHistorySorted,
+  isFavorite,
+  recordWatchProgress,
+  toggleFavorite,
+  type WatchHistoryEntry,
+  type WatchedEpisodeProgress
+} from './storage';
+
+type NavCategory = 'all' | MediaCategory | 'favorites' | 'history' | 'settings';
+
+interface UpdateStatusState {
+  checking: boolean;
+  downloading: boolean;
+  progress: number;
+  available: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseNotes: string;
+  downloadUrl: string;
+  error: string | null;
+}
 
 const origError = console.error;
 console.error = (...args: unknown[]) => {
@@ -31,7 +58,7 @@ function sendToHost(payload: Record<string, unknown>) {
   }
 }
 
-let activeCategory: 'all' | MediaCategory = 'all';
+let activeCategory: NavCategory = 'all';
 let searchQuery = '';
 let searchDebounce: number | undefined;
 let isPlaying = false;
@@ -51,11 +78,599 @@ const playerOverlay = document.getElementById('player-overlay')!;
 const hudTitle = document.getElementById('hud-title')!;
 const hudStats = document.getElementById('hud-stream-stats')!;
 const btnPlayPause = document.getElementById('btn-play-pause')!;
+const btnReturnEpisodes = document.getElementById('btn-return-episodes') as HTMLButtonElement | null;
+const btnPrevEp = document.getElementById('btn-prev-ep') as HTMLButtonElement | null;
+const btnNextEp = document.getElementById('btn-next-ep') as HTMLButtonElement | null;
 const timeline = document.getElementById('timeline')!;
 const timelineProgress = document.getElementById('timeline-progress')!;
 const timeDisplay = document.getElementById('time-display')!;
 const audioSelect = document.getElementById('audio-track-select') as HTMLSelectElement;
 const subSelect = document.getElementById('sub-track-select') as HTMLSelectElement;
+const updateDot = document.getElementById('update-dot');
+const updateVersionBadge = document.getElementById('update-version-badge');
+
+const CATALOG_CACHE_KEY = 'pearl_catalog_cache_v1';
+const CATALOG_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+
+interface CatalogCachePayload {
+  savedAt: number;
+  movies: MediaItem[];
+  anime: MediaItem[];
+  tv: MediaItem[];
+  sports: MediaItem[];
+}
+
+function readCatalogCache(): CatalogCachePayload | null {
+  try {
+    const raw = localStorage.getItem(CATALOG_CACHE_KEY);
+    if (!raw) return null;
+
+    const parsed = JSON.parse(raw) as Partial<CatalogCachePayload>;
+    if (
+      typeof parsed.savedAt !== 'number' ||
+      !Array.isArray(parsed.movies) ||
+      !Array.isArray(parsed.anime) ||
+      !Array.isArray(parsed.tv) ||
+      !Array.isArray(parsed.sports)
+    ) {
+      return null;
+    }
+
+    if (Date.now() - parsed.savedAt > CATALOG_CACHE_TTL_MS) {
+      return null;
+    }
+
+    return {
+      savedAt: parsed.savedAt,
+      movies: parsed.movies,
+      anime: parsed.anime,
+      tv: parsed.tv,
+      sports: parsed.sports,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCatalogCache(data: Omit<CatalogCachePayload, 'savedAt'>): void {
+  try {
+    const payload: CatalogCachePayload = {
+      savedAt: Date.now(),
+      ...data,
+    };
+    localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore QuotaExceededError or restricted storage errors so startup never fails
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pearl settings: persisted preferences (Settings tab)
+// ---------------------------------------------------------------------------
+const SETTINGS_KEY = 'pearl_settings_v1';
+
+type SourceMode = 'auto' | 'embed' | 'http' | 'torrent';
+
+interface PearlSettings {
+  /** Which kind of link is listed first in stream lists. 'auto' keeps the built-in order. Nothing is hidden. */
+  sourceMode: SourceMode;
+  /** Skips background torrent prefetching and races only the clicked magnet when a torrent starts. */
+  lowResourceMode: boolean;
+  /** Starting mode of the episode-list Audio/Subs button. */
+  defaultAudioSubMode: EpisodeAudioSubMode;
+  /** While Sub or Dub is active, keep links that carry no audio/subtitle tag. */
+  keepUntaggedLinks: boolean;
+  /** Preferred subtitle language. 'any' = no preference (previous behaviour). */
+  subtitleLanguage: SubtitleLanguage;
+  /** When false, new plays and progress are not written to watch history. */
+  recordWatchHistory: boolean;
+}
+
+const SOURCE_MODES: readonly SourceMode[] = ['auto', 'embed', 'http', 'torrent'];
+const AUDIO_SUB_MODES: readonly EpisodeAudioSubMode[] = ['all', 'sub', 'dub'];
+
+type SubtitleLanguage =
+  | 'any' | 'en' | 'vi' | 'es' | 'fr' | 'de' | 'pt' | 'it' | 'ru' | 'ja' | 'ko' | 'zh' | 'ar' | 'id' | 'th' | 'hi' | 'tr';
+
+interface SubtitleLanguageDef {
+  id: Exclude<SubtitleLanguage, 'any'>;
+  label: string;
+  /** Spelled-out names and unambiguous short forms. Safe to look for in link labels, magnet dn= names and URL paths. */
+  names: readonly string[];
+  /** Short ISO-style codes. Only matched against the player's own subtitle track names, never against links. */
+  codes: readonly string[];
+}
+
+const SUBTITLE_LANGUAGES: readonly SubtitleLanguageDef[] = [
+  { id: 'en', label: 'English', names: ['english', 'eng'], codes: ['en', 'eng'] },
+  { id: 'vi', label: 'Vietnamese', names: ['vietnamese', 'tieng viet', 'tiếng việt', 'viet'], codes: ['vi', 'vie', 'vn'] },
+  { id: 'es', label: 'Spanish', names: ['spanish', 'espanol', 'español'], codes: ['es', 'spa', 'esp'] },
+  { id: 'fr', label: 'French', names: ['french', 'francais', 'français', 'vostfr'], codes: ['fr', 'fre', 'fra'] },
+  { id: 'de', label: 'German', names: ['german', 'deutsch'], codes: ['de', 'ger', 'deu'] },
+  { id: 'pt', label: 'Portuguese', names: ['portuguese', 'portugues', 'português', 'brazilian', 'ptbr'], codes: ['pt', 'por', 'pt-br'] },
+  { id: 'it', label: 'Italian', names: ['italian', 'italiano'], codes: ['it', 'ita'] },
+  { id: 'ru', label: 'Russian', names: ['russian'], codes: ['ru', 'rus'] },
+  { id: 'ja', label: 'Japanese', names: ['japanese'], codes: ['ja', 'jpn', 'jp'] },
+  { id: 'ko', label: 'Korean', names: ['korean'], codes: ['ko', 'kor'] },
+  { id: 'zh', label: 'Chinese', names: ['chinese', 'mandarin', 'cantonese'], codes: ['zh', 'chi', 'zho', 'cn'] },
+  { id: 'ar', label: 'Arabic', names: ['arabic'], codes: ['ar', 'ara'] },
+  { id: 'id', label: 'Indonesian', names: ['indonesian', 'indo', 'bahasa'], codes: ['id', 'ind', 'ina'] },
+  { id: 'th', label: 'Thai', names: ['thai'], codes: ['th', 'tha'] },
+  { id: 'hi', label: 'Hindi', names: ['hindi'], codes: ['hi', 'hin'] },
+  { id: 'tr', label: 'Turkish', names: ['turkish'], codes: ['tr', 'tur'] }
+];
+
+// Cues sit on non-alphanumeric boundaries so e.g. "Vietnam" never reads as "viet" and "Thailand" never as "thai".
+const escapeRegExp = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const alternation = (terms: readonly string[]) => terms.map(escapeRegExp).join('|');
+const LANGUAGE_NAME_CUES = new Map(
+  SUBTITLE_LANGUAGES.map((d) => [d.id, new RegExp(`(?<![a-z0-9])(?:${alternation(d.names)})(?![a-z0-9])`)])
+);
+// "Vietsub", "engsub", "viet-subs", "Vietnamese subtitles": a language name fused to or followed by a sub word.
+const LANGUAGE_SUB_CUES = new Map(
+  SUBTITLE_LANGUAGES.map((d) => [
+    d.id,
+    new RegExp(`(?<![a-z0-9])(?:${alternation(d.names)})[\\s._-]*sub(?:s|bed|titles?)?(?![a-z0-9])`)
+  ])
+);
+const LANGUAGE_SUB_CUE_ANY = new RegExp(
+  `(?<![a-z0-9])(?:${alternation(SUBTITLE_LANGUAGES.flatMap((d) => d.names))})[\\s._-]*sub(?:s|bed|titles?)?(?![a-z0-9])`
+);
+const LANGUAGE_TRACK_CUES = new Map(
+  SUBTITLE_LANGUAGES.map((d) => [d.id, new RegExp(`(?<![a-z0-9])(?:${alternation([...d.names, ...d.codes])})(?![a-z0-9])`)])
+);
+// A link offering many subtitle languages satisfies any preference.
+const STREAM_MULTI_LANG_SUB_CUE = /(?<![a-z0-9])multi[\s._-]*(?:sub|lang)/;
+
+// Languages a link's text explicitly mentions (label, magnet dn= name, or URL path/query).
+function detectStreamSubLanguages(stream: StreamingSource): Set<SubtitleLanguage> {
+  const text = getStreamCueText(stream);
+  const found = new Set<SubtitleLanguage>();
+  for (const d of SUBTITLE_LANGUAGES) {
+    if (LANGUAGE_NAME_CUES.get(d.id)!.test(text) || LANGUAGE_SUB_CUES.get(d.id)!.test(text)) found.add(d.id);
+  }
+  return found;
+}
+
+// For the native player's own subtitle track names, which are structured ("Track 2 - [Vietnamese]", "vie").
+function subtitleTrackMatchesLanguage(trackName: string, language: SubtitleLanguage): boolean {
+  if (language === 'any') return false;
+  return LANGUAGE_TRACK_CUES.get(language)?.test(trackName.toLowerCase()) ?? false;
+}
+
+// These defaults match Pearl's behaviour before the Settings tab existed.
+const DEFAULT_SETTINGS: PearlSettings = {
+  sourceMode: 'auto',
+  lowResourceMode: false,
+  defaultAudioSubMode: 'all',
+  keepUntaggedLinks: true,
+  subtitleLanguage: 'any',
+  recordWatchHistory: true
+};
+
+// Unknown / corrupt / missing fields fall back to the default, so a bad stored value can never break startup.
+function sanitizeSettings(raw: unknown): PearlSettings {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof PearlSettings, unknown>>;
+  const bool = (v: unknown, fallback: boolean) => (typeof v === 'boolean' ? v : fallback);
+  return {
+    sourceMode: SOURCE_MODES.find((m) => m === r.sourceMode) ?? DEFAULT_SETTINGS.sourceMode,
+    lowResourceMode: bool(r.lowResourceMode, DEFAULT_SETTINGS.lowResourceMode),
+    defaultAudioSubMode:
+      AUDIO_SUB_MODES.find((m) => m === r.defaultAudioSubMode) ?? DEFAULT_SETTINGS.defaultAudioSubMode,
+    keepUntaggedLinks: bool(r.keepUntaggedLinks, DEFAULT_SETTINGS.keepUntaggedLinks),
+    subtitleLanguage:
+      r.subtitleLanguage === 'any'
+        ? 'any'
+        : SUBTITLE_LANGUAGES.find((d) => d.id === r.subtitleLanguage)?.id ?? DEFAULT_SETTINGS.subtitleLanguage,
+    recordWatchHistory: bool(r.recordWatchHistory, DEFAULT_SETTINGS.recordWatchHistory)
+  };
+}
+
+function loadSettings(): PearlSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    return sanitizeSettings(raw ? JSON.parse(raw) : null);
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function saveSettings(next: PearlSettings): boolean {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Read at the moment of use everywhere (never copied), so a change applies immediately.
+let pearlSettings: PearlSettings = loadSettings();
+
+// Applies + persists. Returns false only if the value could not be written to storage.
+function commitSettings(next: PearlSettings): boolean {
+  const prev = pearlSettings;
+  pearlSettings = sanitizeSettings(next);
+  if (prev.defaultAudioSubMode !== pearlSettings.defaultAudioSubMode) {
+    // Only when the default itself changed, so unrelated toggles never reset a mode chosen this session.
+    episodeStreamAudioSubMode = pearlSettings.defaultAudioSubMode;
+  }
+  return saveSettings(pearlSettings);
+}
+
+// Keep a second Pearl window (e.g. the HUD window) in sync when settings change in this one.
+window.addEventListener('storage', (e) => {
+  if (e.key !== null && e.key !== SETTINGS_KEY) return;
+  const prev = pearlSettings;
+  pearlSettings = loadSettings();
+  if (prev.defaultAudioSubMode !== pearlSettings.defaultAudioSubMode) {
+    episodeStreamAudioSubMode = pearlSettings.defaultAudioSubMode;
+  }
+  if (activeCategory === 'settings') renderSettingsView();
+});
+
+// Same classification playback uses: magnet = torrent, plain http page = embed, direct media file = http.
+function classifyStreamKind(stream: StreamingSource): Exclude<SourceMode, 'auto'> {
+  const raw: string = stream.magnetOrURL;
+  if (raw.toLowerCase().startsWith('magnet:?')) return 'torrent';
+  return isEmbedPageStream(stream) ? 'embed' : 'http';
+}
+
+// Stable reorder: the preferred kind first, everything else keeps its relative order. Never removes links.
+function orderStreamsBySourcePreference(streams: StreamingSource[]): StreamingSource[] {
+  const preferred = pearlSettings.sourceMode;
+  if (preferred === 'auto') return streams;
+  return streams
+    .map((stream, index) => ({ stream, index, hit: classifyStreamKind(stream) === preferred }))
+    .sort((a, b) => Number(b.hit) - Number(a.hit) || a.index - b.index)
+    .map((x) => x.stream);
+}
+
+let settingsConfirmTimer: number | undefined;
+
+function setSettingsStatus(text: string): void {
+  const el = document.getElementById('settings-status');
+  if (el) el.textContent = text;
+}
+
+function renderSettingsView(): void {
+  window.clearTimeout(settingsConfirmTimer);
+  heroBanner.style.display = 'none';
+
+  const s = pearlSettings;
+  const selected = (a: string, b: string) => (a === b ? ' selected' : '');
+  const checked = (v: boolean) => (v ? ' checked' : '');
+
+  let historyCount = 0;
+  try {
+    historyCount = getWatchHistorySorted().length;
+  } catch {
+    // Leave the count at 0 if history can't be read.
+  }
+  let cachePresent = false;
+  try {
+    cachePresent = localStorage.getItem(CATALOG_CACHE_KEY) !== null;
+  } catch {
+    // Storage unavailable: treat as no cache.
+  }
+
+  const row = (label: string, hint: string, control: string) => `
+    <div style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.08);">
+      <div style="min-width: 0;">
+        <div style="font-weight: 600; font-size: 0.95rem;">${label}</div>
+        <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 3px;">${hint}</div>
+      </div>
+      <div style="flex-shrink: 0;">${control}</div>
+    </div>`;
+  const group = (title: string) => `<h3 style="font-size: 1rem; margin: 24px 0 2px;">${title}</h3>`;
+  const checkbox = (id: string, value: boolean) =>
+    `<input type="checkbox" id="${id}"${checked(value)} style="width: 18px; height: 18px; cursor: pointer;" />`;
+
+  carouselsContainer.innerHTML = `
+    <div id="pearl-settings-view" style="max-width: 760px; padding: 8px 4px 48px;">
+      <h2 class="carousel-title">Settings</h2>
+
+      ${group('Playback & sources')}
+      ${row(
+        'Preferred source type',
+        'Which kind of link is listed first for a movie or episode. Nothing is hidden.',
+        `<select id="settings-source-mode" class="hud-select">
+          <option value="auto"${selected('auto', s.sourceMode)}>Auto (default order)</option>
+          <option value="embed"${selected('embed', s.sourceMode)}>Embed pages first</option>
+          <option value="http"${selected('http', s.sourceMode)}>Direct HTTP first</option>
+          <option value="torrent"${selected('torrent', s.sourceMode)}>Torrents first</option>
+        </select>`
+      )}
+      ${row(
+        'Low-resource mode',
+        'Stops background torrent prefetching, and races only the link you click when a torrent starts.',
+        checkbox('settings-low-resource', s.lowResourceMode)
+      )}
+
+      ${group('Episode link filter')}
+      ${row(
+        'Default Audio/Subs mode',
+        'Starting mode of the Audio/Subs button in episode lists.',
+        `<select id="settings-default-audio-sub" class="hud-select">
+          <option value="all"${selected('all', s.defaultAudioSubMode)}>All</option>
+          <option value="sub"${selected('sub', s.defaultAudioSubMode)}>Sub</option>
+          <option value="dub"${selected('dub', s.defaultAudioSubMode)}>Dub</option>
+        </select>`
+      )}
+      ${row(
+        'Keep untagged links in Sub / Dub',
+        'Links with no audio or subtitle tag stay visible while Sub or Dub is selected.',
+        checkbox('settings-keep-untagged', s.keepUntaggedLinks)
+      )}
+      ${row(
+        'Subtitle language',
+        'In Sub mode, favors links for this language and hides sub links tagged only for other languages. The built-in player also picks a matching subtitle track when one exists. Embedded players use their own menus.',
+        `<select id="settings-subtitle-language" class="hud-select">
+          <option value="any"${selected('any', s.subtitleLanguage)}>No preference</option>
+          ${SUBTITLE_LANGUAGES.map(
+            (d) => `<option value="${d.id}"${selected(d.id, s.subtitleLanguage)}>${d.label}</option>`
+          ).join('')}
+        </select>`
+      )}
+
+      ${group('Watch history')}
+      ${row(
+        'Record watch history',
+        'When off, new plays and progress are not saved. Existing history is kept.',
+        checkbox('settings-record-history', s.recordWatchHistory)
+      )}
+      ${row(
+        'Clear watch history',
+        `${historyCount} title${historyCount === 1 ? '' : 's'} saved. Favorites are not affected.`,
+        `<button type="button" id="settings-clear-history" class="hud-btn">Clear watch history</button>`
+      )}
+
+      ${group('Data')}
+      ${row(
+        'Catalog cache',
+        `${cachePresent ? 'A saved catalog is stored.' : 'No saved catalog.'} Clearing reloads it. Watch history and favorites are not affected.`,
+        `<button type="button" id="settings-clear-cache" class="hud-btn">Clear cache &amp; reload</button>`
+      )}
+      ${row(
+        'Reset settings',
+        'Restore every setting on this page to its default.',
+        `<button type="button" id="settings-reset" class="hud-btn">Reset to defaults</button>`
+      )}
+
+      <p id="settings-status" role="status" aria-live="polite" style="margin-top: 16px; min-height: 1.3em; font-size: 0.88rem; color: var(--text-muted);"></p>
+    </div>
+  `;
+
+  const applyPatch = (patch: Partial<PearlSettings>) => {
+    const ok = commitSettings({ ...pearlSettings, ...patch });
+    setSettingsStatus(ok ? 'Saved.' : 'Applied for this session, but could not be saved to storage.');
+  };
+
+  document.getElementById('settings-source-mode')?.addEventListener('change', (e) =>
+    applyPatch({ sourceMode: (e.target as HTMLSelectElement).value as SourceMode })
+  );
+  document.getElementById('settings-low-resource')?.addEventListener('change', (e) =>
+    applyPatch({ lowResourceMode: (e.target as HTMLInputElement).checked })
+  );
+  document.getElementById('settings-default-audio-sub')?.addEventListener('change', (e) =>
+    applyPatch({ defaultAudioSubMode: (e.target as HTMLSelectElement).value as EpisodeAudioSubMode })
+  );
+  document.getElementById('settings-keep-untagged')?.addEventListener('change', (e) =>
+    applyPatch({ keepUntaggedLinks: (e.target as HTMLInputElement).checked })
+  );
+  document.getElementById('settings-subtitle-language')?.addEventListener('change', (e) =>
+    applyPatch({ subtitleLanguage: (e.target as HTMLSelectElement).value as SubtitleLanguage })
+  );
+  document.getElementById('settings-record-history')?.addEventListener('change', (e) =>
+    applyPatch({ recordWatchHistory: (e.target as HTMLInputElement).checked })
+  );
+
+  document.getElementById('settings-reset')?.addEventListener('click', () => {
+    const ok = commitSettings({ ...DEFAULT_SETTINGS });
+    renderSettingsView();
+    setSettingsStatus(ok ? 'Settings reset to defaults.' : 'Reset for this session, but could not be saved to storage.');
+  });
+
+  // Two-step confirm (no window.confirm): first click arms the button, a second click within 6s clears.
+  const clearHistoryBtn = document.getElementById('settings-clear-history') as HTMLButtonElement | null;
+  if (clearHistoryBtn) {
+    let armed = false;
+    const disarm = () => {
+      armed = false;
+      clearHistoryBtn.textContent = 'Clear watch history';
+    };
+    clearHistoryBtn.addEventListener('click', () => {
+      window.clearTimeout(settingsConfirmTimer);
+      if (!armed) {
+        armed = true;
+        clearHistoryBtn.textContent = 'Click again to confirm';
+        settingsConfirmTimer = window.setTimeout(disarm, 6000);
+        return;
+      }
+      disarm();
+      try {
+        clearWatchHistory();
+        renderSettingsView();
+        setSettingsStatus('Watch history cleared.');
+      } catch (err) {
+        console.error('Could not clear watch history:', err);
+        setSettingsStatus('Could not clear watch history.');
+      }
+    });
+  }
+
+  const clearCacheBtn = document.getElementById('settings-clear-cache') as HTMLButtonElement | null;
+  clearCacheBtn?.addEventListener('click', async () => {
+    clearCacheBtn.disabled = true;
+    setSettingsStatus('Clearing catalog cache...');
+    try {
+      localStorage.removeItem(CATALOG_CACHE_KEY);
+    } catch {
+      // Nothing stored or storage unavailable; the in-memory lists are still cleared below.
+    }
+    moviesCache = [];
+    tvCache = [];
+    animeCache = [];
+    sportsCache = [];
+    liveTvCache = [];
+
+    let reloaded = false;
+    try {
+      reloaded = await loadTrendingCatalogs();
+    } catch (err) {
+      console.error('Catalog reload failed:', err);
+    }
+
+    if (activeCategory === 'settings') {
+      renderSettingsView();
+      setSettingsStatus(
+        reloaded
+          ? 'Catalog cache cleared and reloaded.'
+          : 'Cache cleared, but the catalogs could not be reloaded. They will load when you open a catalog tab or restart.'
+      );
+    } else if (activeCategory === 'all') {
+      refreshCatalogView();
+    }
+  });
+}
+
+// The Settings tab button is created here when index.html doesn't already contain one, styled like its siblings.
+function ensureSettingsTab(): void {
+  const tabs = document.getElementById('category-tabs');
+  if (!tabs || tabs.querySelector('[data-category="settings"]')) return;
+  const sibling = tabs.querySelector<HTMLElement>('.tab');
+  const tab = document.createElement(sibling ? sibling.tagName.toLowerCase() : 'button');
+  tab.className = 'tab';
+  tab.dataset.category = 'settings';
+  tab.textContent = 'Settings';
+  if (tab instanceof HTMLButtonElement) tab.type = 'button';
+  tabs.appendChild(tab);
+}
+
+let updateState: UpdateStatusState = {
+  checking: false,
+  downloading: false,
+  progress: 0,
+  available: false,
+  currentVersion: '1.0.2',
+  latestVersion: '1.0.2',
+  releaseNotes: '',
+  downloadUrl: '',
+  error: null
+};
+
+let isUpdatesModalOpen = false;
+
+function renderUpdateIndicator() {
+  if (updateVersionBadge && updateState.currentVersion) {
+    updateVersionBadge.textContent = `v${updateState.currentVersion.replace(/^v/i, '')}`;
+  }
+  if (updateDot) {
+    updateDot.classList.toggle('hidden', !updateState.available);
+  }
+}
+
+function renderUpdatesModalContent() {
+  if (!isUpdatesModalOpen) return;
+
+  const installedLabel = `v${updateState.currentVersion.replace(/^v/i, '')}`;
+  const latestLabel = `v${updateState.latestVersion.replace(/^v/i, '')}`;
+
+  let statusMessage = 'Click "Check for Updates" to query GitHub Releases.';
+  if (updateState.checking) {
+    statusMessage = 'Checking GitHub for a newer release...';
+  } else if (updateState.error) {
+    statusMessage = `Update check failed: ${updateState.error}`;
+  } else if (updateState.downloading) {
+    statusMessage = `Downloading installer... ${updateState.progress}%`;
+  } else if (updateState.available) {
+    statusMessage = `Update available: ${latestLabel} (installed: ${installedLabel})`;
+  } else if (updateState.latestVersion) {
+    statusMessage = `You are up to date (${installedLabel}).`;
+  }
+
+  modalBody.innerHTML = `
+    <div class="modal-body-inner" style="padding-top: 28px;">
+      <button class="modal-close" id="close-modal-btn">✕</button>
+      <h2 style="font-size: 1.4rem; margin-bottom: 6px;">Pearl Updates</h2>
+      <p style="color: var(--text-muted); font-size: 0.88rem; margin-bottom: 14px;">
+        Installed version: <strong>${installedLabel}</strong> • Latest release: <strong>${latestLabel}</strong>
+      </p>
+      <p style="font-size: 0.9rem; margin-bottom: 12px;">${statusMessage}</p>
+
+      ${
+        updateState.releaseNotes
+          ? `<div class="update-notes-box" style="margin-bottom: 14px;">${updateState.releaseNotes
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')}</div>`
+          : ''
+      }
+
+      ${
+        updateState.downloading || updateState.progress > 0
+          ? `<div class="update-progress-track" style="margin-bottom: 16px;">
+               <div class="update-progress-fill" id="update-progress-fill" style="width: ${Math.max(
+                 0,
+                 Math.min(100, updateState.progress)
+               )}%;"></div>
+             </div>`
+          : ''
+      }
+
+      <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+        <button id="btn-run-update-check" class="hud-btn" ${
+          updateState.checking || updateState.downloading ? 'disabled' : ''
+        }>
+          ${updateState.checking ? 'Checking...' : 'Check for Updates'}
+        </button>
+        ${
+          updateState.available && updateState.downloadUrl
+            ? `<button id="btn-download-install-update" class="btn-primary" ${
+                updateState.downloading ? 'disabled' : ''
+              }>
+                 ${updateState.downloading ? `Installing (${updateState.progress}%)...` : 'Download & Install'}
+               </button>`
+            : ''
+        }
+      </div>
+    </div>
+  `;
+
+  document.getElementById('close-modal-btn')?.addEventListener('click', () => {
+    isUpdatesModalOpen = false;
+    detailModal.close();
+  });
+
+  document.getElementById('btn-run-update-check')?.addEventListener('click', () => {
+    updateState.checking = true;
+    updateState.error = null;
+    renderUpdatesModalContent();
+    sendToHost({ action: 'CHECK_UPDATE' });
+  });
+
+  document.getElementById('btn-download-install-update')?.addEventListener('click', () => {
+    if (!updateState.downloadUrl || updateState.downloading) return;
+    updateState.downloading = true;
+    updateState.progress = 0;
+    updateState.error = null;
+    renderUpdatesModalContent();
+    sendToHost({ action: 'INSTALL_UPDATE', downloadUrl: updateState.downloadUrl });
+  });
+}
+
+function openUpdatesModal() {
+  modalSession++;
+  isUpdatesModalOpen = true;
+  renderUpdatesModalContent();
+  detailModal.showModal();
+}
+
+detailModal.addEventListener('close', () => {
+  isUpdatesModalOpen = false;
+});
+
+document.getElementById('btn-updates')?.addEventListener('click', openUpdatesModal);
 
 let activeDragTrack: HTMLElement | null = null;
 let dragStartX = 0;
@@ -105,7 +720,6 @@ window.addEventListener('mouseup', () => {
   const track = activeDragTrack;
   activeDragTrack = null;
 
-  // Smooth touchpad-like momentum glide on release
   let velocity = dragVelocity;
   const glide = () => {
     if (Math.abs(velocity) < 0.5) {
@@ -131,43 +745,169 @@ carouselsContainer.addEventListener(
   true
 );
 
-function renderHero(item: MediaItem) {
-  if (!item) return;
-  heroBanner.style.backgroundImage = `url('${item.backdrop}')`;
-  heroBanner.innerHTML = `
-    <div class="hero-content">
-      <span class="hero-badge">FEATURED • ${item.category.toUpperCase()}</span>
-      <h2 class="hero-title">${item.title}</h2>
-      <p class="hero-overview">${item.overview}</p>
-      <button class="btn-primary" id="hero-watch-btn">▶ Watch Now</button>
-    </div>
-  `;
-  document.getElementById('hero-watch-btn')?.addEventListener('click', () => openDetailModal(item));
+let activeHeroItem: MediaItem | null = null;
+let activeHeroKey = '';
+let heroDomInitialized = false;
+
+let heroBadgeEl: HTMLSpanElement | null = null;
+let heroTitleEl: HTMLHeadingElement | null = null;
+let heroOverviewEl: HTMLParagraphElement | null = null;
+let heroWatchBtnEl: HTMLButtonElement | null = null;
+
+function ensureHeroDom() {
+  if (heroDomInitialized) return;
+
+  heroBanner.innerHTML = '';
+  const content = document.createElement('div');
+  content.className = 'hero-content';
+
+  heroBadgeEl = document.createElement('span');
+  heroBadgeEl.className = 'hero-badge';
+
+  heroTitleEl = document.createElement('h2');
+  heroTitleEl.className = 'hero-title';
+
+  heroOverviewEl = document.createElement('p');
+  heroOverviewEl.className = 'hero-overview';
+
+  heroWatchBtnEl = document.createElement('button');
+  heroWatchBtnEl.type = 'button';
+  heroWatchBtnEl.className = 'btn-primary';
+  heroWatchBtnEl.id = 'hero-watch-btn';
+  heroWatchBtnEl.textContent = '▶ Watch Now';
+
+  heroWatchBtnEl.addEventListener('click', () => {
+    if (!activeHeroItem) return;
+    openDetailModal(activeHeroItem, {
+      historyMode: activeHeroKey.endsWith(':1'),
+    });
+  });
+
+  content.append(heroBadgeEl, heroTitleEl, heroOverviewEl, heroWatchBtnEl);
+  heroBanner.appendChild(content);
+  heroDomInitialized = true;
 }
 
-function createCardElement(item: MediaItem): HTMLElement {
+function renderHero(item: MediaItem, hideHeart = false) {
+  if (!item) return;
+
+  const nextKey = `${item.id}:${hideHeart ? '1' : '0'}`;
+  if (nextKey === activeHeroKey && heroDomInitialized) return;
+
+  activeHeroKey = nextKey;
+  activeHeroItem = item;
+  ensureHeroDom();
+
+  const bgUrl = item.backdrop || item.poster;
+  if (bgUrl) {
+    heroBanner.style.backgroundImage = `url("${bgUrl.replace(/"/g, '%22')}")`;
+  } else {
+    heroBanner.style.backgroundImage = 'none';
+  }
+
+  if (heroBadgeEl) heroBadgeEl.textContent = `FEATURED • ${item.category.toUpperCase()}`;
+  if (heroTitleEl) heroTitleEl.textContent = item.title;
+  if (heroOverviewEl) heroOverviewEl.textContent = item.overview;
+}
+
+function createCardElement(
+  item: MediaItem,
+  options?: {
+    hideFavoriteButton?: boolean;
+    historyMode?: boolean;
+    onFavoriteToggled?: () => void;
+  },
+  eagerImage = false
+): HTMLElement {
+  const hideHeart = Boolean(
+    options?.hideFavoriteButton || options?.historyMode || activeCategory === 'history'
+  );
+
   const card = document.createElement('div');
   card.className = 'media-card';
-  card.innerHTML = `
-    <img src="${item.poster}" alt="${item.title}" loading="lazy" />
-    <span class="card-rating">★ ${item.rating}</span>
-    <div class="card-overlay">
-      <div class="card-title">${item.title}</div>
-      <div class="card-meta">${item.year} • ${item.category.toUpperCase()}</div>
-    </div>
-  `;
-  card.addEventListener('click', () => openDetailModal(item));
+  card.dataset.mediaId = item.id;
+
+  const img = document.createElement('img');
+  img.src = item.poster || item.backdrop;
+  img.alt = item.title;
+  img.decoding = 'async';
+  if (!eagerImage) {
+    img.loading = 'lazy';
+  }
+  card.appendChild(img);
+
+  if (!hideHeart) {
+    const favActive = isFavorite(item.id);
+    const favBtn = document.createElement('button');
+    favBtn.type = 'button';
+    favBtn.className = `card-fav-btn${favActive ? ' active' : ''}`;
+    favBtn.textContent = '♥';
+    favBtn.setAttribute('aria-label', favActive ? 'Remove from Favorites' : 'Add to Favorites');
+    favBtn.setAttribute('title', favActive ? 'Remove from Favorites' : 'Add to Favorites');
+
+    favBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const nowFav = toggleFavorite(item);
+      favBtn.classList.toggle('active', nowFav);
+      favBtn.setAttribute('aria-label', nowFav ? 'Remove from Favorites' : 'Add to Favorites');
+      favBtn.setAttribute('title', nowFav ? 'Remove from Favorites' : 'Add to Favorites');
+      options?.onFavoriteToggled?.();
+    });
+
+    card.appendChild(favBtn);
+  }
+
+  const rating = document.createElement('span');
+  rating.className = 'card-rating';
+  rating.textContent = `★ ${item.rating}`;
+  card.appendChild(rating);
+
+  const overlay = document.createElement('div');
+  overlay.className = 'card-overlay';
+
+  const title = document.createElement('div');
+  title.className = 'card-title';
+  title.textContent = item.title;
+
+  const meta = document.createElement('div');
+  meta.className = 'card-meta';
+  meta.textContent = `${item.year} • ${item.category.toUpperCase()}`;
+
+  overlay.append(title, meta);
+  card.appendChild(overlay);
+
+  card.addEventListener('click', () => {
+    openDetailModal(item, { historyMode: Boolean(options?.historyMode) });
+  });
+
   return card;
 }
 
-function renderSections(sections: { title: string; items: MediaItem[] }[], gridMode = false) {
-  carouselsContainer.innerHTML = '';
-
-  // Update the Hero Banner to match the first item of the active tab/section
+function renderSections(
+  sections: { title: string; items: MediaItem[] }[],
+  gridMode = false,
+  options?: {
+    hideFavoriteButton?: boolean;
+    historyMode?: boolean;
+    onFavoriteToggled?: () => void;
+  }
+) {
+  const hideFav = Boolean(options?.hideFavoriteButton || options?.historyMode);
   const leadItem = sections.find((s) => s.items.length > 0)?.items[0];
   if (leadItem) {
-    renderHero(leadItem);
+    renderHero(leadItem, hideFav);
   }
+
+  let heroHoverTimer: number | undefined;
+  const scheduleHeroUpdate = (item: MediaItem) => {
+    window.clearTimeout(heroHoverTimer);
+    heroHoverTimer = window.setTimeout(() => {
+      renderHero(item, hideFav);
+    }, 120);
+  };
+
+  const containerFrag = document.createDocumentFragment();
+  let cardIndex = 0;
 
   for (const sec of sections) {
     if (!sec.items.length) continue;
@@ -183,21 +923,72 @@ function renderSections(sections: { title: string; items: MediaItem[] }[], gridM
     const row = document.createElement('div');
     row.className = 'carousel-row';
 
+    const rowFrag = document.createDocumentFragment();
     for (const item of sec.items) {
-      const card = createCardElement(item);
-      card.addEventListener('mouseenter', () => renderHero(item));
-      row.appendChild(card);
+      const card = createCardElement(item, options);
+      const img = card.querySelector('img');
+      if (img) {
+        img.decoding = 'async';
+        // Keep first ~10 cards eager so above-the-fold posters pop fast; lazy-load the rest
+        if (cardIndex >= 10) {
+          img.loading = 'lazy';
+        }
+      }
+      cardIndex++;
+
+      card.addEventListener('mouseenter', () => scheduleHeroUpdate(item), { passive: true });
+      rowFrag.appendChild(card);
     }
 
+    row.appendChild(rowFrag);
     section.appendChild(row);
-    carouselsContainer.appendChild(section);
+    containerFrag.appendChild(section);
   }
+
+  carouselsContainer.replaceChildren(containerFrag);
+}
+
+// Bumped on every refresh so a slow catalog search can never paint over a newer view (e.g. after a tab switch).
+let catalogViewToken = 0;
+
+// History and Favorites filter their own stored items locally; they never trigger a catalog search.
+// Settings has nothing to filter, so it is grouped here too: the search bar never triggers a catalog search there.
+function isLocalFilterTab(category: NavCategory): boolean {
+  return category === 'favorites' || category === 'history' || category === 'settings';
+}
+
+// Returns a new array (never the stored one), so filtering can't mutate History or Favorites data.
+function filterItemsByQuery(items: MediaItem[], query: string): MediaItem[] {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return items.slice();
+  return items.filter((item) => {
+    const haystack = `${item.title} ${item.year}`.toLowerCase();
+    return tokens.every((t) => haystack.includes(t));
+  });
+}
+
+function showEmptyMessage(text: string): void {
+  const p = document.createElement('p');
+  p.style.color = 'var(--text-muted)';
+  p.textContent = text;
+  carouselsContainer.replaceChildren(p);
 }
 
 async function refreshCatalogView() {
-  if (searchQuery.trim().length > 1) {
+  const viewToken = ++catalogViewToken;
+
+  if (activeCategory === 'settings') {
+    // Bumping the token above already drops any in-flight catalog search. Search-bar events also land here, so
+    // don't rebuild a view that is already showing (it would reset open controls and the confirm state).
+    if (!carouselsContainer.querySelector('#pearl-settings-view')) renderSettingsView();
+    return;
+  }
+  heroBanner.style.display = '';
+
+  if (!isLocalFilterTab(activeCategory) && searchQuery.trim().length > 1) {
     carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">Searching "${searchQuery}"...</p>`;
     const results = await searchAllCatalog(searchQuery);
+    if (viewToken !== catalogViewToken) return;
     renderSections([{ title: `Search Results for "${searchQuery}" (${results.length})`, items: results }], true);
     return;
   }
@@ -248,16 +1039,153 @@ async function refreshCatalogView() {
     } else if (activeCategory === 'livetv' && liveTvCache.length === 0) {
       carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">No Live TV channels available.</p>`;
     }
+  } else if (activeCategory === 'favorites') {
+    const allFavs = getFavorites();
+    if (allFavs.length === 0) {
+      carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">No favorites yet. Click ♥ on any card to save it here.</p>`;
+      return;
+    }
+    const favQuery = searchQuery.trim();
+    const favs = filterItemsByQuery(allFavs, favQuery);
+    if (favs.length === 0) {
+      showEmptyMessage(`No favorites match "${favQuery}".`);
+      return;
+    }
+    renderSections(
+      [{ title: favQuery ? `Favorites (${favs.length} of ${allFavs.length})` : `Favorites (${favs.length})`, items: favs }],
+      true,
+      {
+        hideFavoriteButton: false,
+        historyMode: false,
+        onFavoriteToggled: () => {
+          if (activeCategory === 'favorites') {
+            refreshCatalogView();
+          }
+        }
+      }
+    );
+  } else if (activeCategory === 'history') {
+    const historyEntries = getWatchHistorySorted();
+    const allHistoryItems = historyEntries.map((entry) => entry.item);
+    if (allHistoryItems.length === 0) {
+      carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">No watch history yet. Start watching to track progress.</p>`;
+      return;
+    }
+    const historyQuery = searchQuery.trim();
+    const historyItems = filterItemsByQuery(allHistoryItems, historyQuery);
+    if (historyItems.length === 0) {
+      showEmptyMessage(`No watch history matches "${historyQuery}".`);
+      return;
+    }
+    renderSections(
+      [{
+        title: historyQuery
+          ? `Watch History (${historyItems.length} of ${allHistoryItems.length})`
+          : `Watch History (${historyItems.length})`,
+        items: historyItems
+      }],
+      true,
+      {
+        hideFavoriteButton: true,
+        historyMode: true
+      }
+    );
   }
 }
 
 // Bumped every time the modal body is rebuilt, so late async results from an old modal are dropped.
 let modalSession = 0;
 
+// ---------------------------------------------------------------------------
+// Episode list: Audio / Subtitles filter for stream links (TV + Anime episode lists)
+// ---------------------------------------------------------------------------
+type EpisodeAudioSubMode = 'all' | 'sub' | 'dub';
+
+// Module-level so the choice survives "Return to episodes" / re-opening the modal during a session.
+let episodeStreamAudioSubMode: EpisodeAudioSubMode = pearlSettings.defaultAudioSubMode;
+
+function nextEpisodeAudioSubMode(mode: EpisodeAudioSubMode): EpisodeAudioSubMode {
+  return mode === 'all' ? 'sub' : mode === 'sub' ? 'dub' : 'all';
+}
+
+function episodeAudioSubButtonLabel(mode: EpisodeAudioSubMode, hiddenCount = 0): string {
+  const name = mode === 'sub' ? 'Sub' : mode === 'dub' ? 'Dub' : 'All';
+  return hiddenCount > 0 && mode !== 'all'
+    ? `Audio/Subs: ${name} (${hiddenCount} hidden)`
+    : `Audio/Subs: ${name}`;
+}
+
+// Cues are matched on non-alphanumeric boundaries so "Dubai", "Subaru" or "substitute" never match.
+const STREAM_DUAL_CUE = /(?<![a-z0-9])(?:dual|multi)[\s._-]*audio(?![a-z0-9])/;
+const STREAM_DUB_CUE = /(?<![a-z0-9])(?:(?:eng(?:lish)?)[\s._-]*)?dub(?:bed|s)?(?![a-z0-9])/;
+const STREAM_SUB_CUE =
+  /(?<![a-z0-9])(?:(?:eng(?:lish)?|hard|soft|multi)[\s._-]*)?sub(?:bed|s|title[sd]?)?(?![a-z0-9])/;
+
+// Text that may carry audio/subtitle cues: the label, plus the magnet's dn= name or an HTTP link's
+// path/query (never the host or tracker URLs, which could match by accident).
+function getStreamCueText(stream: StreamingSource): string {
+  const raw = stream.magnetOrURL ?? '';
+  let linkText = '';
+  try {
+    if (/^magnet:\?/i.test(raw)) {
+      linkText = new URLSearchParams(raw.slice(raw.indexOf('?') + 1)).get('dn') ?? '';
+    } else if (/^https?:\/\//i.test(raw)) {
+      const u = new URL(raw);
+      linkText = decodeURIComponent(`${u.pathname} ${u.search}`);
+    }
+  } catch {
+    // Malformed link text just means no extra cues.
+  }
+  return `${stream.label ?? ''} ${linkText}`.toLowerCase();
+}
+
+function classifyStreamAudioSub(stream: StreamingSource): { sub: boolean; dub: boolean } {
+  const text = getStreamCueText(stream);
+  // "Dual/Multi audio" carries the original track and a dub, so it satisfies both modes.
+  const dual = STREAM_DUAL_CUE.test(text);
+  return {
+    dub: dual || STREAM_DUB_CUE.test(text),
+    // A language fused to "sub" (e.g. "Vietsub") is a subtitle tag too.
+    sub: dual || STREAM_SUB_CUE.test(text) || LANGUAGE_SUB_CUE_ANY.test(text)
+  };
+}
+
+// Links with no cue at all are kept unless the "Keep untagged links" setting is off (it is on by default),
+// so a usable link is not hidden just because it is untagged.
+//
+// With a preferred subtitle language, Sub mode also uses the language written on the link:
+//  - a link that names the preferred language is kept, even if it has no other tag;
+//  - a sub-tagged link that names only other languages is hidden (multi-sub and dual-audio links always pass);
+//  - a link that names no language is judged by the normal rules above.
+function streamMatchesAudioSubMode(stream: StreamingSource, mode: EpisodeAudioSubMode): boolean {
+  if (mode === 'all') return true;
+  const preferred = pearlSettings.subtitleLanguage;
+  const useLanguage = mode === 'sub' && preferred !== 'any';
+  const tags = classifyStreamAudioSub(stream);
+
+  if (!tags.sub && !tags.dub) {
+    if (useLanguage && detectStreamSubLanguages(stream).has(preferred)) return true;
+    return pearlSettings.keepUntaggedLinks;
+  }
+
+  const matchesMode = mode === 'sub' ? tags.sub : tags.dub;
+  if (!matchesMode) return false;
+
+  if (useLanguage) {
+    const languages = detectStreamSubLanguages(stream);
+    const text = getStreamCueText(stream);
+    if (languages.size > 0 && !languages.has(preferred) && !STREAM_MULTI_LANG_SUB_CUE.test(text) && !STREAM_DUAL_CUE.test(text)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function createEpisodeCard(
   item: MediaItem,
   ep: EpisodeInfo,
-  onSelect: (ep: EpisodeInfo) => void
+  onSelect: (ep: EpisodeInfo) => void,
+  watchProgress?: WatchedEpisodeProgress
 ): HTMLElement {
   const card = document.createElement('div');
   card.className = 'episode-card';
@@ -300,6 +1228,27 @@ function createEpisodeCard(
     info.appendChild(overview);
   }
 
+  if (watchProgress && watchProgress.secondsWatched > 0) {
+    const hasDuration =
+      typeof watchProgress.durationSeconds === 'number' && watchProgress.durationSeconds > 0;
+    const pct = hasDuration
+      ? Math.max(2, Math.min(100, (watchProgress.secondsWatched / watchProgress.durationSeconds!) * 100))
+      : 100;
+    const timestampLabel = hasDuration
+      ? `Watched ${formatWatchDuration(watchProgress.secondsWatched)} / ${formatWatchDuration(watchProgress.durationSeconds!)}`
+      : `Watched ${formatWatchDuration(watchProgress.secondsWatched)}`;
+
+    const progressWrap = document.createElement('div');
+    progressWrap.className = 'episode-progress-wrap';
+    progressWrap.innerHTML = `
+      <span class="episode-progress-meta">${timestampLabel}</span>
+      <div class="episode-progress-bar">
+        <div class="episode-progress-fill" style="width: ${pct.toFixed(1)}%;"></div>
+      </div>
+    `;
+    info.appendChild(progressWrap);
+  }
+
   card.append(thumb, info);
 
   card.addEventListener('click', () => onSelect(ep));
@@ -313,18 +1262,27 @@ function createEpisodeCard(
   return card;
 }
 
-async function openDetailModal(item: MediaItem) {
+async function openDetailModal(item: MediaItem, options?: { historyMode?: boolean }) {
   const session = ++modalSession;
+  const historyMode = Boolean(options?.historyMode);
+  const historyEntry: WatchHistoryEntry | undefined = historyMode
+    ? getWatchHistoryEntry(item.id)
+    : undefined;
+
   const isSeries = item.category === 'tv' || item.category === 'anime';
   let selectedSeason = 1;
   let selectedEpisode = 1;
+  let seasonEpisodesMap = new Map<number, EpisodeInfo[]>();
+  let availableSeasonNumbers: number[] = [];
 
   modalBody.innerHTML = `
-    <div class="modal-header-banner" style="background-image: url('${item.backdrop}')">
+    <div class="modal-header-banner" style="background-image: url('${item.backdrop || item.poster}')">
       <button class="modal-close" id="close-modal-btn">✕</button>
       <div style="position: relative; z-index: 2;">
         <h2 style="font-size: 1.9rem;">${item.title}</h2>
-        <span style="color: var(--text-muted); font-size: 0.9rem;">${item.year} • ★ ${item.rating}</span>
+        <span style="color: var(--text-muted); font-size: 0.9rem;">${item.year} • ★ ${item.rating}${
+          historyMode ? ' • Watch History' : ''
+        }</span>
       </div>
     </div>
     <div class="modal-body-inner">
@@ -332,23 +1290,30 @@ async function openDetailModal(item: MediaItem) {
       ${
         isSeries
           ? `
-        ${
-          item.category === 'tv'
-            ? `<div class="season-bar">
-                <label>Season <select id="season-select" class="hud-select"></select></label>
-              </div>`
-            : ''
-        }
+        <div class="season-bar" id="season-bar" style="${item.category === 'tv' || historyMode ? '' : 'display: none;'}">
+          <label>Season <select id="season-select" class="hud-select"></select></label>
+        </div>
         <div class="episode-grid" id="episode-grid"><p class="episode-status">Loading episodes...</p></div>`
           : ''
       }
       <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 20px; gap: 10px; flex-wrap: wrap;">
         <h3 style="font-size: 1rem; margin: 0;">Available Streams</h3>
-        <div id="stream-filter-bar" style="display: flex; gap: 6px;">
+        ${
+          isSeries
+            ? `<div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <div id="stream-filter-bar" style="display: flex; gap: 6px;">
+            <button type="button" class="pill active" data-stream-filter="all">All</button>
+            <button type="button" class="pill" data-stream-filter="http">⚡ Direct / Embed</button>
+            <button type="button" class="pill" data-stream-filter="torrent">🧲 Torrents</button>
+          </div>
+          <button type="button" class="pill${episodeStreamAudioSubMode === 'all' ? '' : ' active'}" id="episode-audio-filter-btn" title="Cycle stream links: All / Sub / Dub. ${pearlSettings.keepUntaggedLinks ? 'Links without audio or subtitle tags stay visible.' : 'Links without audio or subtitle tags are hidden in Sub/Dub (see Settings).'}">${episodeAudioSubButtonLabel(episodeStreamAudioSubMode)}</button>
+        </div>`
+            : `<div id="stream-filter-bar" style="display: flex; gap: 6px;">
           <button type="button" class="pill active" data-stream-filter="all">All</button>
           <button type="button" class="pill" data-stream-filter="http">⚡ Direct / Embed</button>
           <button type="button" class="pill" data-stream-filter="torrent">🧲 Torrents</button>
-        </div>
+        </div>`
+        }
       </div>
       <div class="stream-list" id="modal-stream-list">
         <p style="color: var(--text-muted); font-size: 0.9rem;">Finding streams...</p>
@@ -361,10 +1326,21 @@ async function openDetailModal(item: MediaItem) {
 
   const streamList = document.getElementById('modal-stream-list')!;
   const episodeGrid = document.getElementById('episode-grid');
+  const seasonBar = document.getElementById('season-bar');
   const seasonSelect = document.getElementById('season-select') as HTMLSelectElement | null;
 
   const filterBar = document.getElementById('stream-filter-bar');
   let streamFilter: 'all' | 'http' | 'torrent' = 'all';
+
+  // Episode-list Audio/Subs filter (series only; movies have no episode list, so no button and no filtering).
+  const audioSubBtn = document.getElementById('episode-audio-filter-btn') as HTMLButtonElement | null;
+  let rerenderStreams: (() => void) | null = null;
+  const activeAudioSubMode = (): EpisodeAudioSubMode => (isSeries ? episodeStreamAudioSubMode : 'all');
+  const updateAudioSubButton = (hiddenCount = 0) => {
+    if (!audioSubBtn) return;
+    audioSubBtn.textContent = episodeAudioSubButtonLabel(episodeStreamAudioSubMode, hiddenCount);
+    audioSubBtn.classList.toggle('active', episodeStreamAudioSubMode !== 'all');
+  };
 
   const applyStreamFilter = (streams: StreamingSource[]) => {
     if (streamFilter === 'http') {
@@ -383,34 +1359,46 @@ async function openDetailModal(item: MediaItem) {
 
   const loadStreamsForSelection = async () => {
     const gen = ++loadGeneration;
-    lastLoadedEpisodeKey = `${selectedSeason}:${selectedEpisode}`;
+    // The links rendered below belong to THIS episode. Snapshot it so a rerender (filter change) or a
+    // click can never pick up a different episode if the selection changes while rows are on screen.
+    const streamSeason = selectedSeason;
+    const streamEpisode = selectedEpisode;
+    lastLoadedEpisodeKey = `${streamSeason}:${streamEpisode}`;
+    rerenderStreams = null; // the previous episode's rows are gone; the filter button must not rerender them
     streamList.innerHTML = `<p style="color: var(--text-muted); font-size: 0.9rem;">Finding streams...</p>`;
+    updateAudioSubButton();
 
     const displayItem: MediaItem & { selectedSeason?: number; selectedEpisode?: number } = isSeries
       ? {
           ...item,
           title:
             item.category === 'tv'
-              ? `${item.title} • S${String(selectedSeason).padStart(2, '0')}E${String(selectedEpisode).padStart(2, '0')}`
-              : `${item.title} • Ep ${selectedEpisode}`,
-          selectedSeason,
-          selectedEpisode
+              ? `${item.title} • S${String(streamSeason).padStart(2, '0')}E${String(streamEpisode).padStart(2, '0')}`
+              : `${item.title} • Ep ${streamEpisode}`,
+          selectedSeason: streamSeason,
+          selectedEpisode: streamEpisode
         }
       : item;
 
-    const renderStreamRows = (streams: StreamingSource[]) => {
+    const renderStreamRows = (streams: StreamingSource[], renderOptions?: { skipPrefetch?: boolean }) => {
       if (isStale(gen)) return;
+      rerenderStreams = () => renderStreamRows(streams, { skipPrefetch: true });
 
-      const backupMagnets = streams
+      // Audio/Subs mode first, so backup torrents raced at playback also respect it.
+      const mode = activeAudioSubMode();
+      const modeStreams = streams.filter((s) => streamMatchesAudioSubMode(s, mode));
+      updateAudioSubButton(streams.length - modeStreams.length);
+
+      const backupMagnets = modeStreams
         .filter((s) => s.magnetOrURL.toLowerCase().startsWith('magnet:?'))
         .sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0))
         .map((s) => s.magnetOrURL);
 
-      if (backupMagnets.length > 0) {
+      if (backupMagnets.length > 0 && !renderOptions?.skipPrefetch && !pearlSettings.lowResourceMode) {
         sendToHost({ action: 'PREFETCH_STREAMS', uris: backupMagnets.slice(0, 3) });
       }
 
-      const visibleStreams = applyStreamFilter(streams);
+      const visibleStreams = orderStreamsBySourcePreference(applyStreamFilter(modeStreams));
       streamList.innerHTML = '';
 
       if (visibleStreams.length === 0) {
@@ -435,19 +1423,23 @@ async function openDetailModal(item: MediaItem) {
           </div>
         `;
         row.addEventListener('click', () =>
-          startPlayback(displayItem, stream, backupMagnets, selectedSeason, selectedEpisode)
+          startPlayback(displayItem, stream, backupMagnets, streamSeason, streamEpisode, {
+            baseItem: item,
+            seasonEpisodesMap,
+            availableSeasons: availableSeasonNumbers
+          })
         );
         streamList.appendChild(row);
       });
     };
 
-    const embedStreams = await getEmbedStreams(item, selectedSeason, selectedEpisode);
+    const embedStreams = await getEmbedStreamsWithVidrift(item, streamSeason, streamEpisode);
     if (isStale(gen)) return;
     if (embedStreams.length > 0) {
       renderStreamRows(embedStreams);
     }
 
-    const outOfBoxStreams = await getOutOfBoxStreams(item, selectedSeason, selectedEpisode);
+    const outOfBoxStreams = await getOutOfBoxStreams(item, streamSeason, streamEpisode);
     if (isStale(gen)) return;
 
     const allStreams = [...embedStreams, ...outOfBoxStreams];
@@ -459,6 +1451,15 @@ async function openDetailModal(item: MediaItem) {
     renderStreamRows(allStreams);
   };
 
+  audioSubBtn?.addEventListener('click', () => {
+    episodeStreamAudioSubMode = nextEpisodeAudioSubMode(episodeStreamAudioSubMode);
+    updateAudioSubButton();
+    // Re-render the links already fetched for the active episode through the same renderStreamRows
+    // path used on episode selection: no refetch, selected episode untouched. If links are still
+    // loading (rerenderStreams is null), the new mode is picked up when they render.
+    rerenderStreams?.();
+  });
+
   filterBar?.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('button[data-stream-filter]') as HTMLButtonElement | null;
     if (!btn) return;
@@ -467,7 +1468,6 @@ async function openDetailModal(item: MediaItem) {
     loadStreamsForSelection();
   });
 
-  // ---- episode cards (TV and anime) ----
   const markActiveEpisode = () => {
     episodeGrid?.querySelectorAll<HTMLElement>('.episode-card').forEach((card) => {
       card.classList.toggle('active', Number(card.dataset.episode) === selectedEpisode);
@@ -482,19 +1482,58 @@ async function openDetailModal(item: MediaItem) {
     loadStreamsForSelection();
   };
 
+  const getFilteredEpisodesForSeason = (seasonNum: number, rawEpisodes: EpisodeInfo[]): EpisodeInfo[] => {
+    const sorted = [...rawEpisodes].sort((a, b) => (a.season - b.season) || (a.episode - b.episode));
+    if (!historyMode) return sorted;
+
+    const entry = getWatchHistoryEntry(item.id);
+    if (!entry) return [];
+
+    const watchedEps = Object.values(entry.episodes || {}).filter(
+      (ep) => Number(ep.season) === Number(seasonNum) && Number(ep.secondsWatched ?? 0) > 0
+    );
+    if (watchedEps.length === 0) return [];
+
+    const byEpNum = new Map<number, EpisodeInfo>();
+    for (const ep of sorted) {
+      byEpNum.set(ep.episode, ep);
+    }
+
+    const watchedNums = Array.from(new Set(watchedEps.map((w) => Number(w.episode)))).sort((a, b) => a - b);
+    return watchedNums.map((epNum) => {
+      const existing = byEpNum.get(epNum);
+      const savedMeta = watchedEps.find((w) => Number(w.episode) === epNum);
+      return (
+        existing ?? {
+          season: seasonNum,
+          episode: epNum,
+          title: savedMeta?.title || `Episode ${epNum}`,
+          overview: '',
+          thumbnail: item.backdrop || item.poster
+        }
+      );
+    });
+  };
+
   const renderEpisodes = (episodes: EpisodeInfo[]) => {
     if (!episodeGrid) return;
     episodeGrid.innerHTML = '';
 
     if (episodes.length === 0) {
-      episodeGrid.innerHTML = `<p class="episode-status">No episodes listed for this season yet.</p>`;
+      episodeGrid.innerHTML = `<p class="episode-status">${
+        historyMode ? 'No watched episodes in this season yet.' : 'No episodes listed for this season yet.'
+      }</p>`;
       return;
     }
 
     if (!episodes.some((e) => e.episode === selectedEpisode)) selectedEpisode = episodes[0].episode;
 
+    const entry = getWatchHistoryEntry(item.id);
     const frag = document.createDocumentFragment();
-    episodes.forEach((ep) => frag.appendChild(createEpisodeCard(item, ep, selectEpisode)));
+    episodes.forEach((ep) => {
+      const progress = entry?.episodes?.[episodeProgressKey(ep.season, ep.episode)];
+      frag.appendChild(createEpisodeCard(item, ep, selectEpisode, progress));
+    });
     episodeGrid.appendChild(frag);
 
     markActiveEpisode();
@@ -504,13 +1543,21 @@ async function openDetailModal(item: MediaItem) {
   const loadEpisodes = async () => {
     const gen = ++episodeGeneration;
     lastLoadedEpisodeKey = '';
+    // Selection is changing (season switch / first load): invalidate in-flight stream loads and clear the
+    // old episode's links so they can't be filtered or clicked while the new season's episodes load.
+    loadGeneration++;
+    rerenderStreams = null;
+    streamList.innerHTML = '';
     if (episodeGrid) episodeGrid.innerHTML = `<p class="episode-status">Loading episodes...</p>`;
 
-    const episodes = await fetchSeasonEpisodes(item, selectedSeason);
+    const rawEpisodes = await fetchSeasonEpisodes(item, selectedSeason);
     if (gen !== episodeGeneration || session !== modalSession) return;
 
-    renderEpisodes(episodes);
-    if (episodes.length === 0) {
+    seasonEpisodesMap.set(selectedSeason, [...rawEpisodes].sort((a, b) => a.episode - b.episode));
+    const visibleEpisodes = getFilteredEpisodesForSeason(selectedSeason, rawEpisodes);
+
+    renderEpisodes(visibleEpisodes);
+    if (visibleEpisodes.length === 0) {
       streamList.innerHTML = '';
       return;
     }
@@ -522,16 +1569,55 @@ async function openDetailModal(item: MediaItem) {
   };
 
   const initSeries = async () => {
-    if (item.category === 'tv' && seasonSelect) {
+    let seasonsList: { number: number; name?: string }[] = [{ number: 1, name: 'Season 1' }];
+
+    if (item.category === 'tv') {
       const seasons = await fetchTvSeasons(item);
       if (session !== modalSession) return;
+      if (seasons.length > 0) {
+        seasonsList = seasons;
+      }
+    }
 
+    if (historyMode) {
+      const watchedSeasonsSet = new Set<number>();
+      for (const ep of Object.values(historyEntry?.episodes || {})) {
+        if (Number(ep.secondsWatched ?? 0) > 0) {
+          watchedSeasonsSet.add(Math.max(1, Number(ep.season) || 1));
+        }
+      }
+
+      const watchedSeasonsSorted = Array.from(watchedSeasonsSet).sort((a, b) => a - b);
+      seasonsList = seasonsList.filter((s) => watchedSeasonsSorted.includes(s.number));
+
+      if (seasonsList.length === 0 && watchedSeasonsSorted.length > 0) {
+        seasonsList = watchedSeasonsSorted.map((num) => ({ number: num, name: `Season ${num}` }));
+      }
+    }
+
+    availableSeasonNumbers = seasonsList.map((s) => s.number);
+
+    if (seasonSelect) {
       seasonSelect.innerHTML = '';
-      seasons.forEach((s) => seasonSelect.add(new Option(s.name || `Season ${s.number}`, String(s.number))));
+      seasonsList.forEach((s) =>
+        seasonSelect.add(new Option(s.name || `Season ${s.number}`, String(s.number)))
+      );
+      if (seasonBar) {
+        seasonBar.style.display = seasonsList.length > 1 || item.category === 'tv' ? '' : 'none';
+      }
+    }
 
-      selectedSeason = seasons[0].number;
+    if (seasonsList.length === 0) {
+      if (episodeGrid) {
+        episodeGrid.innerHTML = `<p class="episode-status">No watched episodes recorded yet.</p>`;
+      }
+      streamList.innerHTML = '';
+      return;
+    }
+
+    selectedSeason = seasonsList[0].number;
+    if (seasonSelect) {
       seasonSelect.value = String(selectedSeason);
-
       seasonSelect.addEventListener('change', () => {
         selectedSeason = Number(seasonSelect.value);
         selectedEpisode = 1;
@@ -555,8 +1641,506 @@ const hudBottom = document.querySelector('.hud-bottom') as HTMLElement;
 
 let playerMode: 'native' | 'iframe' = 'native';
 let currentPlayItem: MediaItem | null = null;
+let currentBaseItem: MediaItem | null = null;
 let currentPlayStream: StreamingSource | null = null;
 let currentBackupMagnets: string[] = [];
+let currentPlaySeason = 1;
+let currentPlayEpisode = 1;
+let currentPlaybackSeconds = 0;
+let currentDurationSeconds: number | undefined;
+let seasonEpisodesMap = new Map<number, EpisodeInfo[]>();
+let availableSeasons: number[] = [];
+
+// ---------------------------------------------------------------------------
+// Vidrift embed support
+// ---------------------------------------------------------------------------
+
+const VIDRIFT_BASE = 'https://embed.vidrift.net';
+const VIDRIFT_SOURCE_NAME = 'Vidrift';
+
+export type VidriftMediaRequest =
+  | { kind: 'movie'; tmdbId: string | number }
+  | { kind: 'tv'; tmdbId: string | number; season: number; episode: number }
+  | { kind: 'anime'; anilistId: string | number; episode: number };
+
+/** Optional external IDs on a MediaItem. Missing IDs simply mean "no Vidrift source". */
+type MediaItemExternalIds = { tmdbId?: number | string; anilistId?: number | string };
+
+export function buildVidriftEmbedUrl(req: VidriftMediaRequest): string | null {
+  if (req.kind === 'movie') {
+    const id = String(req.tmdbId).trim();
+    return id ? `${VIDRIFT_BASE}/embed/movie/${encodeURIComponent(id)}` : null;
+  }
+
+  if (req.kind === 'tv') {
+    const id = String(req.tmdbId).trim();
+    const season = Math.max(1, Math.floor(req.season || 1));
+    const episode = Math.max(1, Math.floor(req.episode || 1));
+    return id
+      ? `${VIDRIFT_BASE}/embed/tv/${encodeURIComponent(id)}/${season}/${episode}`
+      : null;
+  }
+
+  const anilistId = String(req.anilistId).trim();
+  const episode = Math.max(1, Math.floor(req.episode || 1));
+  return anilistId
+    ? `${VIDRIFT_BASE}/embed/anilist/${encodeURIComponent(anilistId)}/${episode}`
+    : null;
+}
+
+function getVidriftSource(item: MediaItem, season: number, episode: number): StreamingSource | null {
+  const ids = item as MediaItem & MediaItemExternalIds;
+  let url: string | null = null;
+
+  if (item.category === 'movie') {
+    url = buildVidriftEmbedUrl({ kind: 'movie', tmdbId: ids.tmdbId ?? '' });
+  } else if (item.category === 'tv') {
+    url = buildVidriftEmbedUrl({ kind: 'tv', tmdbId: ids.tmdbId ?? '', season, episode });
+  } else if (item.category === 'anime') {
+    url = buildVidriftEmbedUrl({ kind: 'anime', anilistId: ids.anilistId ?? '', episode });
+  }
+
+  if (!url) return null;
+
+  return {
+    id: `vidrift:${item.id}:${season}:${episode}`,
+    label: `${VIDRIFT_SOURCE_NAME} • Embed`,
+    quality: 'Auto',
+    size: 'Embed',
+    seeders: 0,
+    magnetOrURL: url
+  };
+}
+
+async function getEmbedStreamsWithVidrift(
+  item: MediaItem,
+  season: number,
+  episode: number
+): Promise<StreamingSource[]> {
+  const streams = await getEmbedStreams(item, season, episode);
+  const vidrift = getVidriftSource(item, season, episode);
+  if (!vidrift || streams.some((s) => s.magnetOrURL === vidrift.magnetOrURL)) {
+    return streams;
+  }
+  return [vidrift, ...streams];
+}
+
+// ---------------------------------------------------------------------------
+// Embed lifecycle + recovery controls (Reload / Next Source)
+// ---------------------------------------------------------------------------
+
+const EMBED_SLOW_LOAD_MS = 15000;
+let embedLoadTimer: number | undefined;
+let embedActionToken = 0;
+
+function isEmbedPageStream(stream: StreamingSource | null): stream is StreamingSource {
+  return (
+    !!stream &&
+    /^https?:\/\//i.test(stream.magnetOrURL) &&
+    !/\.(m3u8|mp4|webm)(\?|#|$)/i.test(stream.magnetOrURL)
+  );
+}
+
+function ensureRecoveryButton(id: string, label: string, title: string): HTMLButtonElement {
+  const existing = document.getElementById(id) as HTMLButtonElement | null;
+  if (existing) return existing;
+
+  const btn = document.createElement('button');
+  btn.id = id;
+  btn.type = 'button';
+  btn.className = btnPlayerMode?.className ?? '';
+  btn.textContent = label;
+  btn.title = title;
+  btn.style.display = 'none';
+  return btn;
+}
+
+const btnEmbedReload = ensureRecoveryButton(
+  'btn-embed-reload',
+  'Reload',
+  'Reload this embed (try this after a Cloudflare challenge or a stall)'
+);
+const btnEmbedNextSource = ensureRecoveryButton(
+  'btn-embed-next-source',
+  'Next Source',
+  'Switch to the next embed source for this title'
+);
+
+if (btnPlayerMode) {
+  if (!btnEmbedReload.isConnected) btnPlayerMode.insertAdjacentElement('afterend', btnEmbedReload);
+  if (!btnEmbedNextSource.isConnected) btnEmbedReload.insertAdjacentElement('afterend', btnEmbedNextSource);
+}
+
+function setEmbedRecoveryVisible(visible: boolean): void {
+  btnEmbedReload.style.display = visible ? '' : 'none';
+  btnEmbedNextSource.style.display = visible ? '' : 'none';
+}
+
+function updateEmbedRecoveryControls(): void {
+  setEmbedRecoveryVisible(playerMode === 'iframe' && isEmbedPageStream(currentPlayStream));
+}
+
+function clearEmbedLoadTimer(): void {
+  if (embedLoadTimer !== undefined) {
+    window.clearTimeout(embedLoadTimer);
+    embedLoadTimer = undefined;
+  }
+}
+
+function armEmbedLoadTimer(): void {
+  clearEmbedLoadTimer();
+  embedLoadTimer = window.setTimeout(() => {
+    embedLoadTimer = undefined;
+    if (playerMode === 'iframe' && document.body.classList.contains('iframe-mode')) {
+      hudStats.textContent = 'Embed is slow or blocked - try Reload or Next Source.';
+    }
+  }, EMBED_SLOW_LOAD_MS);
+}
+
+embedIframe.addEventListener('load', () => {
+  if (embedIframe.getAttribute('src') === 'about:blank' || embedIframe.style.display === 'none') return;
+  clearEmbedLoadTimer();
+});
+
+/** Stops any active LibVLC/torrent stream before an embed is shown. */
+function stopNativeStreamForEmbed(): void {
+  activePlaybackGeneration += 1;
+  clearPlaybackUiFallbackTimer();
+  sendToHost({ action: 'STOP_STREAM' });
+  setBuffering(false);
+}
+
+function loadEmbedStream(stream: StreamingSource): void {
+  const sourceName = stream.label.split(' • ')[0]?.trim();
+  embedIframe.removeAttribute('srcdoc');
+
+  configureEmbedIframe(embedIframe, {
+    // Vidrift is always loaded without sandbox; other sources keep their saved setting.
+    sandbox: sourceName === VIDRIFT_SOURCE_NAME ? false : resolveEmbedSandboxForStream(stream),
+    isEmbedUrl: true,
+  });
+
+  embedIframe.src = stream.magnetOrURL;
+  embedIframe.style.display = 'block';
+  armEmbedLoadTimer();
+}
+
+function reloadEmbed(): void {
+  const stream = currentPlayStream;
+  if (playerMode !== 'iframe' || !isEmbedPageStream(stream)) return;
+
+  const token = ++embedActionToken;
+  clearEmbedLoadTimer();
+  hudStats.textContent = 'Reloading embed...';
+  embedIframe.removeAttribute('srcdoc');
+  embedIframe.src = 'about:blank';
+
+  window.setTimeout(() => {
+    if (token !== embedActionToken || currentPlayStream !== stream) return;
+    if (playerMode !== 'iframe' || !document.body.classList.contains('iframe-mode')) return;
+    loadEmbedStream(stream);
+    hudStats.textContent = 'IFrame Mode (Chromium)';
+  }, 50);
+}
+
+async function switchToNextEmbedSource(): Promise<void> {
+  const item = currentPlayItem;
+  const stream = currentPlayStream;
+  const base = currentBaseItem ?? currentPlayItem;
+  if (playerMode !== 'iframe' || !item || !base || !isEmbedPageStream(stream)) return;
+
+  const token = ++embedActionToken;
+  const season = currentPlaySeason;
+  const episode = currentPlayEpisode;
+  hudStats.textContent = 'Finding next source...';
+
+  let sources: StreamingSource[] = [];
+  try {
+    sources = await getEmbedStreamsWithVidrift(base, season, episode);
+  } catch (err) {
+    console.error('Next Source lookup failed:', err);
+  }
+  if (token !== embedActionToken || currentPlayStream !== stream) return;
+
+  const candidates = sources.filter(isEmbedPageStream);
+  const currentIndex = candidates.findIndex((s) => s.magnetOrURL === stream.magnetOrURL);
+  const hasAlternative = candidates.length > 1 || (candidates.length === 1 && currentIndex === -1);
+  if (!hasAlternative) {
+    hudStats.textContent = 'No other embed sources available.';
+    return;
+  }
+
+  const next = candidates[(currentIndex + 1) % candidates.length];
+  startPlayback(item, next, currentBackupMagnets, season, episode, {
+    baseItem: base,
+    seasonEpisodesMap,
+    availableSeasons
+  });
+}
+
+btnEmbedReload.addEventListener('click', () => reloadEmbed());
+btnEmbedNextSource.addEventListener('click', () => {
+  void switchToNextEmbedSource();
+});
+
+type PlaybackStatusMessage = {
+  type: 'PLAYBACK_LOADING' | 'PLAYBACK_ERROR' | 'PLAYBACK_STOPPED';
+  generation?: number;
+  message?: string;
+};
+
+let activePlaybackGeneration = 0;
+let playbackUiFallbackTimer: number | undefined;
+
+function clearPlaybackUiFallbackTimer(): void {
+  if (playbackUiFallbackTimer !== undefined) {
+    window.clearTimeout(playbackUiFallbackTimer);
+    playbackUiFallbackTimer = undefined;
+  }
+}
+
+function isStalePlaybackGeneration(generation?: number): boolean {
+  return typeof generation === 'number' && generation < activePlaybackGeneration;
+}
+
+function handlePlaybackStatusMessage(msg: PlaybackStatusMessage): void {
+  // A late LibVLC/torrent status message must not overwrite the HUD while an embed is showing.
+  if (playerMode === 'iframe') {
+    return;
+  }
+
+  if (isStalePlaybackGeneration(msg.generation)) {
+    return;
+  }
+
+  if (typeof msg.generation === 'number') {
+    activePlaybackGeneration = msg.generation;
+  }
+
+  switch (msg.type) {
+    case 'PLAYBACK_LOADING': {
+      clearPlaybackUiFallbackTimer();
+      setBuffering(true, msg.message || 'Finding peers & metadata...');
+      hudStats.textContent = msg.message || 'Connecting to stream...';
+
+      // Safety net so a dropped host message can never leave the UI stuck in infinity loading
+      playbackUiFallbackTimer = window.setTimeout(() => {
+        setBuffering(false);
+        hudStats.textContent = 'Timed out waiting for torrent metadata or peers.';
+      }, 22000);
+      break;
+    }
+
+    case 'PLAYBACK_ERROR': {
+      clearPlaybackUiFallbackTimer();
+      setBuffering(false);
+      isPlaying = false;
+      btnPlayPause.textContent = '▶';
+      hudStats.textContent = msg.message || 'Could not start stream.';
+      break;
+    }
+
+    case 'PLAYBACK_STOPPED': {
+      clearPlaybackUiFallbackTimer();
+      setBuffering(false);
+      break;
+    }
+  }
+}
+
+function getSeasonEpisodesList(seasonNum: number): EpisodeInfo[] {
+  const cached = seasonEpisodesMap.get(seasonNum);
+  if (cached && cached.length > 0) {
+    return [...cached].sort((a, b) => a.episode - b.episode);
+  }
+  return [];
+}
+
+function getAdjacentEpisode(
+  direction: 'prev' | 'next'
+): { season: number; episode: number; title?: string } | null {
+  const base = currentBaseItem ?? currentPlayItem;
+  if (!base || (base.category !== 'tv' && base.category !== 'anime')) return null;
+
+  const seasons =
+    availableSeasons.length > 0
+      ? [...availableSeasons].sort((a, b) => a - b)
+      : Array.from(new Set([currentPlaySeason, ...Array.from(seasonEpisodesMap.keys())])).sort(
+          (a, b) => a - b
+        );
+
+  const curSeasonIdx = seasons.indexOf(currentPlaySeason);
+  const currentEps = getSeasonEpisodesList(currentPlaySeason);
+  const curEpIdx = currentEps.findIndex((e) => e.episode === currentPlayEpisode);
+
+  if (direction === 'next') {
+    if (curEpIdx !== -1 && curEpIdx + 1 < currentEps.length) {
+      const nextEp = currentEps[curEpIdx + 1];
+      return { season: nextEp.season, episode: nextEp.episode, title: nextEp.title };
+    }
+    if (curEpIdx === -1 && currentEps.length > 0) {
+      const higher = currentEps.find((e) => e.episode > currentPlayEpisode);
+      if (higher) return { season: higher.season, episode: higher.episode, title: higher.title };
+    }
+    if (curSeasonIdx !== -1 && curSeasonIdx + 1 < seasons.length) {
+      const nextSeasonNum = seasons[curSeasonIdx + 1];
+      const nextSeasonEps = getSeasonEpisodesList(nextSeasonNum);
+      if (nextSeasonEps.length > 0) {
+        return {
+          season: nextSeasonNum,
+          episode: nextSeasonEps[0].episode,
+          title: nextSeasonEps[0].title
+        };
+      }
+      return { season: nextSeasonNum, episode: 1 };
+    }
+    if (currentEps.length === 0 && base.category === 'anime') {
+      return { season: currentPlaySeason, episode: currentPlayEpisode + 1 };
+    }
+    return null;
+  }
+
+  if (curEpIdx > 0) {
+    const prevEp = currentEps[curEpIdx - 1];
+    return { season: prevEp.season, episode: prevEp.episode, title: prevEp.title };
+  }
+  if (curEpIdx === -1 && currentEps.length > 0) {
+    const lower = [...currentEps].reverse().find((e) => e.episode < currentPlayEpisode);
+    if (lower) return { season: lower.season, episode: lower.episode, title: lower.title };
+  }
+  if (curSeasonIdx > 0) {
+    const prevSeasonNum = seasons[curSeasonIdx - 1];
+    const prevSeasonEps = getSeasonEpisodesList(prevSeasonNum);
+    if (prevSeasonEps.length > 0) {
+      const lastEp = prevSeasonEps[prevSeasonEps.length - 1];
+      return { season: prevSeasonNum, episode: lastEp.episode, title: lastEp.title };
+    }
+    return { season: prevSeasonNum, episode: 1 };
+  }
+  if (currentPlayEpisode > 1) {
+    return { season: currentPlaySeason, episode: currentPlayEpisode - 1 };
+  }
+  if (currentPlaySeason > 1) {
+    return { season: currentPlaySeason - 1, episode: 1 };
+  }
+  return null;
+}
+
+function updateEpisodeNavButtons() {
+  const base = currentBaseItem ?? currentPlayItem;
+  const isSeries = Boolean(base && (base.category === 'tv' || base.category === 'anime'));
+
+  if (btnReturnEpisodes) {
+    btnReturnEpisodes.style.display = isSeries && currentPlayItem ? '' : 'none';
+  }
+
+  if (!btnPrevEp || !btnNextEp) return;
+
+  if (!isSeries || !currentPlayItem) {
+    btnPrevEp.style.display = 'none';
+    btnNextEp.style.display = 'none';
+    return;
+  }
+
+  const isSeason1Ep1 = currentPlaySeason === 1 && currentPlayEpisode === 1;
+  const prevTarget = getAdjacentEpisode('prev');
+  const nextTarget = getAdjacentEpisode('next');
+
+  if (isSeason1Ep1 && !prevTarget && currentPlaybackSeconds <= 5) {
+    btnPrevEp.style.display = 'none';
+    btnPrevEp.disabled = true;
+  } else {
+    btnPrevEp.style.display = '';
+    btnPrevEp.disabled = !prevTarget && currentPlaybackSeconds <= 5;
+  }
+
+  if (!nextTarget) {
+    btnNextEp.style.display = 'none';
+    btnNextEp.disabled = true;
+  } else {
+    btnNextEp.style.display = '';
+    btnNextEp.disabled = false;
+  }
+}
+
+btnReturnEpisodes?.addEventListener('click', () => {
+  const targetItem = currentBaseItem ?? currentPlayItem;
+  if (!targetItem) {
+    stopPlayback();
+    return;
+  }
+  const shouldUseHistoryMode = activeCategory === 'history';
+  stopPlayback();
+  openDetailModal(targetItem, { historyMode: shouldUseHistoryMode });
+});
+
+async function navigateToEpisode(targetSeason: number, targetEpisode: number) {
+  const base = currentBaseItem ?? currentPlayItem;
+  if (!base || !currentPlayStream) return;
+
+  const isSeries = base.category === 'tv' || base.category === 'anime';
+  const nextDisplayItem: MediaItem = isSeries
+    ? {
+        ...base,
+        title:
+          base.category === 'tv'
+            ? `${base.title} • S${String(targetSeason).padStart(2, '0')}E${String(targetEpisode).padStart(2, '0')}`
+            : `${base.title} • Ep ${targetEpisode}`
+      }
+    : base;
+
+  let nextStream = currentPlayStream;
+  if (/^https?:\/\//i.test(currentPlayStream.magnetOrURL) && !/\.(m3u8|mp4|webm)(\?|#|$)/i.test(currentPlayStream.magnetOrURL)) {
+    const embeds = await getEmbedStreamsWithVidrift(base, targetSeason, targetEpisode);
+    if (embeds.length > 0) {
+      const matchedName = currentPlayStream.label.split(' • ')[0];
+      nextStream = embeds.find((s) => s.label.startsWith(`${matchedName} •`)) ?? embeds[0];
+    }
+  }
+
+  startPlayback(nextDisplayItem, nextStream, [], targetSeason, targetEpisode, {
+    baseItem: base,
+    seasonEpisodesMap,
+    availableSeasons
+  });
+}
+
+btnNextEp?.addEventListener('click', async () => {
+  const nextTarget = getAdjacentEpisode('next');
+  if (!nextTarget) return;
+
+  stopPlayback({ keepItemContext: true });
+  await navigateToEpisode(nextTarget.season, nextTarget.episode);
+});
+
+btnPrevEp?.addEventListener('click', async () => {
+  if (!currentPlayItem || !currentPlayStream) return;
+
+  if (currentPlaybackSeconds > 5) {
+    currentPlaybackSeconds = 0;
+    timelineProgress.style.width = '0%';
+    if (playerMode === 'iframe' && /^https?:\/\//i.test(currentPlayStream.magnetOrURL)) {
+      const urlObj = new URL(currentPlayStream.magnetOrURL);
+      urlObj.searchParams.set('startAt', '0');
+      embedIframe.src = urlObj.toString();
+
+      configureEmbedIframe(embedIframe, {
+        sandbox: resolveEmbedSandboxForStream(currentPlayStream),
+        isEmbedUrl: true,
+      });
+    } else {
+      sendToHost({ action: 'SEEK_STREAM', position: 0 });
+    }
+    updateEpisodeNavButtons();
+    return;
+  }
+
+  const prevTarget = getAdjacentEpisode('prev');
+  if (!prevTarget) return;
+
+  stopPlayback({ keepItemContext: true });
+  await navigateToEpisode(prevTarget.season, prevTarget.episode);
+});
 
 function updateModeButton(stream: StreamingSource) {
   const isHttp = /^https?:\/\//i.test(stream.magnetOrURL);
@@ -568,9 +2152,6 @@ function updateModeButton(stream: StreamingSource) {
     : 'IFrame Mode is only available for HTTP embed links';
 }
 
-let currentPlaySeason = 1;
-let currentPlayEpisode = 1;
-
 btnPlayerMode?.addEventListener('click', () => {
   if (!currentPlayItem || !currentPlayStream) return;
   if (!/^https?:\/\//i.test(currentPlayStream.magnetOrURL)) return;
@@ -581,22 +2162,79 @@ btnPlayerMode?.addEventListener('click', () => {
     currentPlayStream,
     currentBackupMagnets,
     currentPlaySeason,
-    currentPlayEpisode
+    currentPlayEpisode,
+    {
+      baseItem: currentBaseItem ?? currentPlayItem,
+      seasonEpisodesMap,
+      availableSeasons
+    }
   );
 });
+
+// Watch history: a "started" mark is written whenever playback begins, for every stream type
+// (torrent, direct HTTP, embed iframe). Real progress still comes from handlePlayerProgressUpdate.
+// Must be > 1s: handlePlayerProgressUpdate and the history detail view both ignore <= 1s.
+const HISTORY_START_MARK_SECONDS = 2;
+
+function recordPlaybackStartInHistory(target: MediaItem, season: number, episode: number): void {
+  if (!pearlSettings.recordWatchHistory) return;
+  try {
+    const epTitle = getSeasonEpisodesList(season).find((e) => e.episode === episode)?.title;
+    const existing = getWatchHistoryEntry(target.id)?.episodes?.[episodeProgressKey(season, episode)];
+    const existingSeconds = Number(existing?.secondsWatched ?? 0);
+
+    if (existing && existingSeconds > 0) {
+      // Re-record the saved value so the entry is bumped to "most recent" without lowering real progress.
+      recordWatchProgress(
+        target,
+        season,
+        episode,
+        existingSeconds,
+        existing.durationSeconds ?? undefined,
+        epTitle
+      );
+      return;
+    }
+
+    recordWatchProgress(target, season, episode, HISTORY_START_MARK_SECONDS, undefined, epTitle);
+  } catch (err) {
+    console.error('Could not record watch history at playback start:', err);
+  }
+}
 
 function startPlayback(
   item: MediaItem,
   stream: StreamingSource,
   backupMagnets: string[] = [],
   season = 1,
-  episode = 1
+  episode = 1,
+  context?: {
+    baseItem?: MediaItem;
+    seasonEpisodesMap?: Map<number, EpisodeInfo[]>;
+    availableSeasons?: number[];
+  }
 ) {
   currentPlayItem = item;
+  currentBaseItem = context?.baseItem ?? currentBaseItem ?? item;
   currentPlayStream = stream;
   currentBackupMagnets = backupMagnets;
   currentPlaySeason = season;
   currentPlayEpisode = episode;
+  currentPlaybackSeconds = 0;
+  currentDurationSeconds = undefined;
+
+  if (context?.seasonEpisodesMap) {
+    seasonEpisodesMap = context.seasonEpisodesMap;
+  }
+  if (context?.availableSeasons) {
+    availableSeasons = context.availableSeasons;
+  }
+
+  recordPlaybackStartInHistory(currentBaseItem ?? item, season, episode);
+
+  timelineProgress.style.width = '0%';
+  timeDisplay.textContent = '00:00 / 00:00';
+  updateEpisodeNavButtons();
 
   const isHttp = /^https?:\/\//i.test(stream.magnetOrURL);
   const isDirectMedia = /\.(m3u8|mp4|webm)(\?|#|$)/i.test(stream.magnetOrURL);
@@ -607,6 +2245,7 @@ function startPlayback(
     playerMode = 'iframe';
   }
   updateModeButton(stream);
+  updateEmbedRecoveryControls();
 
   detailModal.close();
   document.body.classList.add('playing-mode');
@@ -617,14 +2256,21 @@ function startPlayback(
   showHudTemporarily();
 
   if (playerMode === 'iframe' && isHttp) {
-    sendToHost({ action: 'STOP_STREAM' });
-    setBuffering(false);
+    embedActionToken += 1;
+    clearEmbedLoadTimer();
+    stopNativeStreamForEmbed();
     document.body.classList.add('iframe-mode');
     hudStats.textContent = 'IFrame Mode (Chromium)';
 
     if (isDirectMedia) {
       const hlsCdn = 'https://jsdelivr.net' + '/npm/hls.js@latest';
       embedIframe.removeAttribute('src');
+
+      configureEmbedIframe(embedIframe, {
+        sandbox: resolveEmbedSandboxForStream(currentPlayStream),
+        isEmbedUrl: true,
+      });
+
       embedIframe.srcdoc = `<!doctype html>
 <html><body style="margin:0;background:#000;display:flex;align-items:center;justify-content:center;height:100vh;overflow:hidden;">
 <video id="v" controls autoplay muted playsinline style="width:100%;height:100%;object-fit:contain;"></video>
@@ -632,6 +2278,18 @@ function startPlayback(
 <script>
   const url = ${JSON.stringify(stream.magnetOrURL)};
   const v = document.getElementById('v');
+  const postEvent = (payload) => {
+    try {
+      window.parent.postMessage(JSON.stringify(Object.assign({ type: 'PLAYER_EVENT' }, payload)), '*');
+    } catch {}
+  };
+  v.addEventListener('timeupdate', () => {
+    postEvent({
+      event: 'timeupdate',
+      currentTime: v.currentTime || 0,
+      duration: Number.isFinite(v.duration) ? v.duration : 0
+    });
+  });
   if (url.includes('.m3u8') && window.Hls && Hls.isSupported()) {
     const hls = new Hls();
     hls.loadSource(url);
@@ -646,15 +2304,15 @@ function startPlayback(
   }
 </script></body></html>`;
     } else {
-      embedIframe.removeAttribute('srcdoc');
-      embedIframe.src = stream.magnetOrURL;
+      loadEmbedStream(stream);
     }
 
     embedIframe.style.display = 'block';
     return;
   }
 
-  // Native LibVLC Mode
+  embedActionToken += 1;
+  clearEmbedLoadTimer();
   document.body.classList.remove('iframe-mode');
   embedIframe.removeAttribute('srcdoc');
   embedIframe.src = 'about:blank';
@@ -662,11 +2320,18 @@ function startPlayback(
   if (hudBottom) hudBottom.style.display = '';
 
   const isMagnet = stream.magnetOrURL.toLowerCase().startsWith('magnet:?');
+  activePlaybackGeneration += 1;
+  clearPlaybackUiFallbackTimer();
   hudStats.textContent = `Buffering • ${stream.seeders} seeders`;
   setBuffering(true, isMagnet ? 'Finding peers & metadata...' : 'Loading stream...');
 
+  playbackUiFallbackTimer = window.setTimeout(() => {
+    setBuffering(false);
+    hudStats.textContent = 'Timed out waiting for torrent metadata or peers.';
+  }, 22000);
+
   const raceUris = isMagnet
-    ? Array.from(new Set([stream.magnetOrURL, ...backupMagnets])).slice(0, 3)
+    ? Array.from(new Set([stream.magnetOrURL, ...backupMagnets])).slice(0, pearlSettings.lowResourceMode ? 1 : 3)
     : [stream.magnetOrURL];
 
   sendToHost({
@@ -681,14 +2346,25 @@ function startPlayback(
   applyVolumeUI(true);
 }
 
-function stopPlayback() {
+function stopPlayback(options?: { keepItemContext?: boolean }) {
+  activePlaybackGeneration += 1;
+  clearPlaybackUiFallbackTimer();
+  embedActionToken += 1;
+  clearEmbedLoadTimer();
+  setEmbedRecoveryVisible(false);
+
   embedIframe.removeAttribute('srcdoc');
   embedIframe.src = 'about:blank';
   embedIframe.style.display = 'none';
 
   if (hudBottom) hudBottom.style.display = '';
-  currentPlayItem = null;
-  currentPlayStream = null;
+  if (!options?.keepItemContext) {
+    currentPlayItem = null;
+    currentBaseItem = null;
+    currentPlayStream = null;
+    seasonEpisodesMap = new Map();
+    availableSeasons = [];
+  }
 
   document.body.classList.remove('playing-mode', 'iframe-mode');
   playerOverlay.classList.add('hidden');
@@ -696,6 +2372,10 @@ function stopPlayback() {
   setBuffering(false);
   isPlaying = false;
   sendToHost({ action: 'STOP_STREAM' });
+
+  if (activeCategory === 'history') {
+    refreshCatalogView();
+  }
 }
 
 function showHudTemporarily() {
@@ -727,7 +2407,6 @@ function formatTime(ms: number): string {
   return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
 }
 
-// Click timeline bar to seek
 timeline.addEventListener('click', (e) => {
   const rect = timeline.getBoundingClientRect();
   const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
@@ -736,7 +2415,6 @@ timeline.addEventListener('click', (e) => {
   sendToHost({ action: 'SEEK_STREAM', position: ratio });
 });
 
-// Change Audio or Subtitle track
 audioSelect.addEventListener('change', () => {
   sendToHost({ action: 'SET_AUDIO_TRACK', trackId: Number(audioSelect.value) });
 });
@@ -745,25 +2423,47 @@ subSelect.addEventListener('change', () => {
   sendToHost({ action: 'SET_SUB_TRACK', trackId: Number(subSelect.value) });
 });
 
-// Navigation & Debounced Search
+ensureSettingsTab();
+
 document.getElementById('category-tabs')?.addEventListener('click', (e) => {
   const target = e.target as HTMLElement;
   if (!target.classList.contains('tab')) return;
 
   document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
   target.classList.add('active');
-  activeCategory = target.dataset.category as 'all' | MediaCategory;
+  activeCategory = (target.dataset.category as NavCategory) || 'all';
+  clearTimeout(searchDebounce);
   refreshCatalogView();
 });
 
-document.getElementById('search-input')?.addEventListener('input', (e) => {
+const searchInputEl = document.getElementById('search-input') as HTMLInputElement | null;
+
+searchInputEl?.addEventListener('input', (e) => {
   searchQuery = (e.target as HTMLInputElement).value;
   clearTimeout(searchDebounce);
-  searchDebounce = window.setTimeout(() => refreshCatalogView(), 350);
+  // Local History/Favorites filtering is instant; catalog search stays debounced.
+  const delay = isLocalFilterTab(activeCategory) ? 0 : 350;
+  searchDebounce = window.setTimeout(() => refreshCatalogView(), delay);
+});
+
+// Clearing via the native "x" on type=search inputs fires `search`, not always `input`.
+searchInputEl?.addEventListener('search', (e) => {
+  searchQuery = (e.target as HTMLInputElement).value;
+  clearTimeout(searchDebounce);
+  refreshCatalogView();
+});
+
+// Enter runs the current tab's search immediately and never submits an enclosing form.
+searchInputEl?.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  searchQuery = searchInputEl.value;
+  clearTimeout(searchDebounce);
+  refreshCatalogView();
 });
 
 document.addEventListener('mousemove', showHudTemporarily);
-document.getElementById('btn-back')?.addEventListener('click', stopPlayback);
+document.getElementById('btn-back')?.addEventListener('click', () => stopPlayback());
 
 btnPlayPause.addEventListener('click', () => {
   isPlaying = !isPlaying;
@@ -771,8 +2471,85 @@ btnPlayPause.addEventListener('click', () => {
   sendToHost({ action: isPlaying ? 'RESUME_STREAM' : 'PAUSE_STREAM' });
 });
 
+function handlePlayerProgressUpdate(currentSeconds: number, durationSeconds?: number) {
+  currentPlaybackSeconds = Math.max(0, currentSeconds);
+  if (typeof durationSeconds === 'number' && durationSeconds > 0) {
+    currentDurationSeconds = durationSeconds;
+  }
+  updateEpisodeNavButtons();
+
+  const targetItem = currentBaseItem ?? currentPlayItem;
+  if (!targetItem || currentPlaybackSeconds <= 1) return;
+  if (!pearlSettings.recordWatchHistory) return;
+
+  const epTitle = getSeasonEpisodesList(currentPlaySeason).find(
+    (e) => e.episode === currentPlayEpisode
+  )?.title;
+
+  recordWatchProgress(
+    targetItem,
+    currentPlaySeason,
+    currentPlayEpisode,
+    currentPlaybackSeconds,
+    currentDurationSeconds,
+    epTitle
+  );
+}
+
+window.addEventListener('message', (event: MessageEvent) => {
+  const raw = event.data;
+  if (!raw) return;
+  const data = typeof raw === 'string' ? (() => { try { return JSON.parse(raw); } catch { return null; } })() : raw;
+  if (!data || data.type !== 'PLAYER_EVENT') return;
+
+  if (data.event === 'timeupdate') {
+    const sec = Number(data.currentTime ?? data.seconds ?? 0);
+    const dur = Number(data.duration ?? 0);
+    if (sec > 1) {
+      handlePlayerProgressUpdate(sec, dur > 0 ? dur : undefined);
+    }
+  }
+});
+
 (window as any).chrome?.webview?.addEventListener('message', (event: any) => {
   const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+  if (!data) return;
+
+  if (
+    data.type === 'PLAYBACK_LOADING' ||
+    data.type === 'PLAYBACK_ERROR' ||
+    data.type === 'PLAYBACK_STOPPED'
+  ) {
+    handlePlaybackStatusMessage(data as PlaybackStatusMessage);
+    return;
+  }
+
+  if (data.type === 'UPDATE_STATUS') {
+    updateState = {
+      ...updateState,
+      checking: false,
+      downloading: false,
+      available: Boolean(data.available),
+      currentVersion: data.currentVersion || updateState.currentVersion,
+      latestVersion: data.latestVersion || updateState.latestVersion,
+      releaseNotes: data.releaseNotes || '',
+      downloadUrl: data.downloadUrl || '',
+      error: data.error || null
+    };
+    renderUpdateIndicator();
+    renderUpdatesModalContent();
+    return;
+  }
+
+  if (data.type === 'UPDATE_PROGRESS') {
+    updateState.downloading = true;
+    updateState.progress = Math.max(0, Math.min(100, Number(data.percent ?? 0)));
+    const fillEl = document.getElementById('update-progress-fill') as HTMLElement | null;
+    if (fillEl) fillEl.style.width = `${updateState.progress}%`;
+    renderUpdatesModalContent();
+    return;
+  }
+
   if (data.type === 'STREAM_STATS') {
     if (bufferingLabel && !playerBuffering?.classList.contains('hidden')) {
       bufferingLabel.textContent = `Buffering • ${data.speed} (${data.peers} peers)`;
@@ -781,6 +2558,8 @@ btnPlayPause.addEventListener('click', () => {
   }
 
   if (data.type === 'INIT_HUD') {
+    clearPlaybackUiFallbackTimer();
+    setBuffering(false);
     hudTitle.textContent = data.title || 'Playing';
     hudStats.textContent = data.stats || 'Streaming';
     isPlaying = true;
@@ -789,10 +2568,20 @@ btnPlayPause.addEventListener('click', () => {
   }
 
   if (data.type === 'TIME_UPDATE') {
+    clearPlaybackUiFallbackTimer();
     setBuffering(false);
-    const pct = data.totalMs > 0 ? (data.currentMs / data.totalMs) * 100 : 0;
+    const currentMs = Number(data.currentMs ?? 0);
+    const totalMs = Number(data.totalMs ?? 0);
+    const pct = totalMs > 0 ? (currentMs / totalMs) * 100 : 0;
     timelineProgress.style.width = `${pct}%`;
-    timeDisplay.textContent = `${formatTime(data.currentMs)} / ${formatTime(data.totalMs)}`;
+    timeDisplay.textContent = `${formatTime(currentMs)} / ${formatTime(totalMs)}`;
+
+    if (currentMs > 1000) {
+      handlePlayerProgressUpdate(
+        currentMs / 1000,
+        totalMs > 0 ? totalMs / 1000 : undefined
+      );
+    }
   }
 
   if (data.type === 'FULLSCREEN_STATE') {
@@ -802,6 +2591,8 @@ btnPlayPause.addEventListener('click', () => {
   }
 
   if (data.type === 'TRACKS_LOADED') {
+    clearPlaybackUiFallbackTimer();
+    setBuffering(false);
     audioSelect.innerHTML = (data.audioTracks || [])
       .map((t: any) => `<option value="${t.id}" ${t.id === data.currentAudio ? 'selected' : ''}>Audio: ${t.name}</option>`)
       .join('');
@@ -809,6 +2600,19 @@ btnPlayPause.addEventListener('click', () => {
     subSelect.innerHTML = (data.subTracks || [])
       .map((t: any) => `<option value="${t.id}" ${t.id === data.currentSub ? 'selected' : ''}>Sub: ${t.name}</option>`)
       .join('');
+
+    // Auto-pick the preferred subtitle language when this stream offers it (native player only;
+    // embedded players have their own subtitle menus). No match leaves the player's choice alone.
+    const preferredSubLanguage = pearlSettings.subtitleLanguage;
+    if (preferredSubLanguage !== 'any') {
+      const match = (data.subTracks || []).find((t: any) =>
+        subtitleTrackMatchesLanguage(String(t?.name ?? ''), preferredSubLanguage)
+      );
+      if (match && match.id !== data.currentSub) {
+        subSelect.value = String(match.id);
+        sendToHost({ action: 'SET_SUB_TRACK', trackId: Number(match.id) });
+      }
+    }
 
     applyVolumeUI(true);
   }
@@ -841,8 +2645,43 @@ document.getElementById('btn-test-stream')?.addEventListener('click', () => {
   );
 });
 
+function resolveEmbedSandboxForStream(stream: StreamingSource): string | false | undefined {
+  const sourceName = stream.label.split(' • ')[0]?.trim();
+  if (!sourceName) return undefined;
+  const matched = getSavedSources().find((s: any) => s?.name === sourceName) as
+    | { sandbox?: string | false }
+    | undefined;
+  return matched?.sandbox;
+}
+
+function applyEmbedIframeSandbox(
+  iframe: HTMLIFrameElement,
+  sandbox?: string | false
+): void {
+  if (typeof sandbox === 'string' && sandbox.trim().length > 0) {
+    iframe.setAttribute('sandbox', sandbox.trim());
+  } else {
+    iframe.removeAttribute('sandbox');
+  }
+}
+
+function configureEmbedIframe(
+  iframe: HTMLIFrameElement,
+  options: { sandbox?: string | false; isEmbedUrl: boolean }
+): void {
+  applyEmbedIframeSandbox(iframe, options.sandbox);
+
+  if (options.isEmbedUrl) {
+    iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+    iframe.setAttribute('allow', 'autoplay; fullscreen; encrypted-media');
+  } else {
+    iframe.removeAttribute('allow');
+  }
+}
+
 function openSourcesModal() {
   modalSession++;
+  isUpdatesModalOpen = false;
   const render = () => {
     const list = getSavedSources();
     modalBody.innerHTML = `
@@ -900,7 +2739,6 @@ function openSourcesModal() {
 
 document.getElementById('btn-sources')?.addEventListener('click', openSourcesModal);
 
-// Fullscreen Toggle
 const btnFullscreen = document.getElementById('btn-fullscreen')!;
 let isFullscreen = false;
 
@@ -910,7 +2748,6 @@ function toggleFullscreen() {
 
 btnFullscreen?.addEventListener('click', toggleFullscreen);
 
-// Optional: press 'F' during playback to toggle fullscreen
 window.addEventListener('keydown', (e) => {
   if (!isPlaying) return;
   if (e.key.toLowerCase() === 'f') {
@@ -961,8 +2798,8 @@ btnMute?.addEventListener('click', () => {
   applyVolumeUI(true);
 });
 
-// Initialize slider & icon on startup
 applyVolumeUI(false);
+renderUpdateIndicator();
 
 const playerBuffering = document.getElementById('player-buffering');
 const bufferingLabel = document.getElementById('buffering-label');
@@ -973,16 +2810,115 @@ function setBuffering(active: boolean, text = 'Buffering stream...') {
   playerBuffering.classList.toggle('hidden', !active);
 }
 
-// Load Live Catalogs on Startup
-async function init() {
-  carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">Loading live catalogs...</p>`;
-  [moviesCache, animeCache, tvCache, sportsCache] = await Promise.all([
+const VPN_NOTICE_SESSION_KEY = 'pearl_vpn_notice_shown_session';
+const VPN_NOTICE_DISMISSED_FOREVER_KEY = 'pearl_vpn_notice_do_not_show';
+
+function showVpnNoticeIfNeeded() {
+  if (isHudWindow) return;
+  if (localStorage.getItem(VPN_NOTICE_DISMISSED_FOREVER_KEY) === 'true') return;
+  if (sessionStorage.getItem(VPN_NOTICE_SESSION_KEY) === 'true') return;
+  if (detailModal.open) return;
+
+  sessionStorage.setItem(VPN_NOTICE_SESSION_KEY, 'true');
+  modalSession++;
+  isUpdatesModalOpen = false;
+
+  modalBody.innerHTML = `
+    <div class="modal-body-inner" style="padding-top: 28px;">
+      <button class="modal-close" id="close-modal-btn">✕</button>
+      <h2 style="font-size: 1.35rem; margin-bottom: 8px;">VPN Notice</h2>
+      <p style="color: var(--text-muted); font-size: 0.92rem; line-height: 1.55; margin-bottom: 20px;">
+        Using a VPN can restrict peer-to-peer (P2P) connections and leave you with few or no available streams.
+        For best results, it is recommended to turn off your VPN while using Pearl.
+      </p>
+      <div style="display: flex; justify-content: flex-end; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <button
+          type="button"
+          id="btn-dont-show-vpn-notice"
+          style="background: rgba(255, 255, 255, 0.06); color: var(--text-muted); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; padding: 9px 14px; font-size: 0.88rem; cursor: pointer;"
+        >Do Not Show Again</button>
+        <button type="button" class="btn-primary" id="btn-dismiss-vpn-notice">Got It</button>
+      </div>
+    </div>
+  `;
+
+  const closeVpnModal = () => detailModal.close();
+  const dismissForever = () => {
+    localStorage.setItem(VPN_NOTICE_DISMISSED_FOREVER_KEY, 'true');
+    detailModal.close();
+  };
+
+  document.getElementById('close-modal-btn')?.addEventListener('click', closeVpnModal);
+  document.getElementById('btn-dismiss-vpn-notice')?.addEventListener('click', closeVpnModal);
+  document.getElementById('btn-dont-show-vpn-notice')?.addEventListener('click', dismissForever);
+
+  detailModal.showModal();
+}
+
+// Fetches the trending lists, keeps whatever succeeded in memory, and rewrites the saved cache.
+// Used by init() and by Settings > "Clear cache & reload". Returns true if any list was updated.
+async function loadTrendingCatalogs(): Promise<boolean> {
+  const [moviesRes, animeRes, tvRes, sportsRes] = await Promise.allSettled([
     fetchTrendingMovies(),
     fetchTrendingAnime(),
     fetchTrendingTV(),
-    fetchSportsEvents()
+    fetchSportsEvents(),
   ]);
-  refreshCatalogView();
+
+  let updatedAny = false;
+
+  if (moviesRes.status === 'fulfilled' && moviesRes.value.length > 0) {
+    moviesCache = moviesRes.value;
+    updatedAny = true;
+  }
+  if (animeRes.status === 'fulfilled' && animeRes.value.length > 0) {
+    animeCache = animeRes.value;
+    updatedAny = true;
+  }
+  if (tvRes.status === 'fulfilled' && tvRes.value.length > 0) {
+    tvCache = tvRes.value;
+    updatedAny = true;
+  }
+  if (sportsRes.status === 'fulfilled' && sportsRes.value.length > 0) {
+    sportsCache = sportsRes.value;
+    updatedAny = true;
+  }
+
+  if (updatedAny) {
+    writeCatalogCache({
+      movies: moviesCache,
+      anime: animeCache,
+      tv: tvCache,
+      sports: sportsCache,
+    });
+  }
+
+  return updatedAny;
+}
+
+async function init() {
+  sendToHost({ action: 'CHECK_UPDATE' });
+
+  const cached = readCatalogCache();
+  const hasCache = Boolean(cached);
+
+  if (cached) {
+    moviesCache = cached.movies;
+    animeCache = cached.anime;
+    tvCache = cached.tv;
+    sportsCache = cached.sports;
+    refreshCatalogView();
+  } else {
+    carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">Loading live catalogs...</p>`;
+  }
+
+  const updatedAny = await loadTrendingCatalogs();
+
+  if (!hasCache || updatedAny) {
+    refreshCatalogView();
+  }
+
+  showVpnNoticeIfNeeded();
 }
 
 const isHudWindow = new URLSearchParams(window.location.search).get('hud') === '1';

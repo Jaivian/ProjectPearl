@@ -232,33 +232,45 @@ function isAddonErrorStream(s: any): boolean {
   return ERROR_STREAM_TEXT_RE.test(combinedText) || ERROR_STREAM_URL_RE.test(url);
 }
 
-interface EmbedSourceTemplate {
+
+export interface EmbedSourceTemplate {
   name: string;
   movieTemplate: string;
   tvTemplate: string;
+  sandbox?: string | false;
 }
 
 const DEFAULT_EMBED_SOURCES: EmbedSourceTemplate[] = [
   {
+    name: 'VidRift',
+    movieTemplate: 'https://embed.vidrift.net/embed/movie/{id}',
+    tvTemplate: 'https://embed.vidrift.net/embed/tv/{id}/{s}/{e}',
+    sandbox: false,
+  },
+  {
     name: 'VidLink',
     movieTemplate: 'https://vidlink.pro/movie/{id}?primaryColor=7dd3fc&autoplay=true',
-    tvTemplate: 'https://vidlink.pro/tv/{id}/{s}/{e}?primaryColor=7dd3fc&autoplay=true'
+    tvTemplate: 'https://vidlink.pro/tv/{id}/{s}/{e}?primaryColor=7dd3fc&autoplay=true',
+    sandbox: 'allow-scripts allow-same-origin allow-forms allow-presentation',
   },
   {
     name: 'VidSrc CC',
     movieTemplate: 'https://vidsrc.cc/v2/embed/movie/{id}',
-    tvTemplate: 'https://vidsrc.cc/v2/embed/tv/{id}/{s}/{e}'
+    tvTemplate: 'https://vidsrc.cc/v2/embed/tv/{id}/{s}/{e}',
+    sandbox: 'allow-scripts allow-same-origin allow-forms allow-presentation',
   },
   {
     name: 'AutoEmbed',
     movieTemplate: 'https://player.autoembed.cc/embed/movie/{id}',
-    tvTemplate: 'https://player.autoembed.cc/embed/tv/{id}/{s}/{e}'
+    tvTemplate: 'https://player.autoembed.cc/embed/tv/{id}/{s}/{e}',
+    sandbox: 'allow-scripts allow-same-origin allow-forms allow-presentation',
   },
   {
     name: '2Embed',
     movieTemplate: 'https://www.2embed.cc/embed/{id}',
-    tvTemplate: 'https://www.2embed.cc/embedtv/{id}&s={s}&e={e}'
-  }
+    tvTemplate: 'https://www.2embed.cc/embedtv/{id}&s={s}&e={e}',
+    sandbox: 'allow-scripts allow-same-origin allow-forms allow-presentation',
+  },
 ];
 
 interface TmdbMatch {

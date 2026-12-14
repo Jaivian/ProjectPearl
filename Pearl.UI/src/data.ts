@@ -3,7 +3,7 @@ export type MediaCategory = "movie" | "tv" | "anime" | "sports" | "livetv"
 export interface StreamingSource {
     id: string
     label: string
-    quality: "4K HDR" | "1080p" | "720p" | "LIVE HLS"
+    quality: "4K HDR" | "1080p" | "720p" | "LIVE HLS" | "Auto"
     size: string
     seeders: number
     magnetOrURL: string

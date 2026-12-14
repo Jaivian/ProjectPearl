@@ -2097,13 +2097,13 @@
     "C:\\Users\\jaivi\\.nuget\\packages\\": {}
   },
   "project": {
-    "version": "1.0.0",
+    "version": "1.0.4",
     "restore": {
-      "projectUniqueName": "C:\\Users\\jaivi\\OneDrive\\Documents\\GitHub\\Pirated Media App\\Pearl.Core\\Pearl.Core.csproj",
+      "projectUniqueName": "C:\\Users\\jaivi\\OneDrive\\Documents\\GitHub\\ProjectPearl\\Pearl.Core\\Pearl.Core.csproj",
       "projectName": "Pearl",
-      "projectPath": "C:\\Users\\jaivi\\OneDrive\\Documents\\GitHub\\Pirated Media App\\Pearl.Core\\Pearl.Core.csproj",
+      "projectPath": "C:\\Users\\jaivi\\OneDrive\\Documents\\GitHub\\ProjectPearl\\Pearl.Core\\Pearl.Core.csproj",
       "packagesPath": "C:\\Users\\jaivi\\.nuget\\packages\\",
-      "outputPath": "C:\\Users\\jaivi\\OneDrive\\Documents\\GitHub\\Pirated Media App\\Pearl.Core\\obj\\",
+      "outputPath": "C:\\Users\\jaivi\\OneDrive\\Documents\\GitHub\\ProjectPearl\\Pearl.Core\\obj\\",
       "projectStyle": "PackageReference",
       "configFilePaths": [
         "C:\\Users\\jaivi\\AppData\\Roaming\\NuGet\\NuGet.Config",
@@ -2176,7 +2176,7 @@
             "privateAssets": "none"
           }
         },
-        "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\11.0.100/PortableRuntimeIdentifierGraph.json",
+        "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\11.0.101/PortableRuntimeIdentifierGraph.json",
         "packagesToPrune": {
           "Microsoft.CSharp": "(,4.7.32767]",
           "Microsoft.Extensions.Caching.Abstractions": "(,11.0.32767]",

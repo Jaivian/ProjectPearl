@@ -281,3 +281,228 @@
 2026-12-11 04:04:04.544: [INFO] BookmarkModelLoaded, ids_reassigned: 0
 2026-12-11 04:04:04.544: [INFO] BookmarksLoadDropped droppedNodes=0
 2026-12-11 04:04:04.544: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-11 04:56:53.394: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-11 04:56:53.394: [INFO] Profiles total count: 1
+2026-12-11 04:56:53.394: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-11T04:15:29.035Z
+2026-12-11 04:56:53.394: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-11 04:56:53.394: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-11T04:15:29.035Z
+2026-12-11 04:56:53.394: [INFO] OnDoneLoading sync enabled: 0
+2026-12-11 04:56:53.394: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-11 04:56:53.394: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-11 04:56:53.394: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-12 05:49:12.065: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-12 05:49:12.065: [INFO] Profiles total count: 1
+2026-12-12 05:49:12.065: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-11T05:19:13.671Z
+2026-12-12 05:49:12.065: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-12 05:49:12.065: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-11T05:19:13.671Z
+2026-12-12 05:49:12.065: [INFO] OnDoneLoading sync enabled: 0
+2026-12-12 05:49:12.065: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-12 05:49:12.065: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-12 05:49:12.065: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-12 06:17:42.039: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-12 06:17:42.039: [INFO] Profiles total count: 1
+2026-12-12 06:17:42.039: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-12T05:56:04.248Z
+2026-12-12 06:17:42.039: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-12 06:17:42.039: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-12T05:56:04.248Z
+2026-12-12 06:17:42.039: [INFO] OnDoneLoading sync enabled: 0
+2026-12-12 06:17:42.039: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-12 06:17:42.039: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-12 06:17:42.039: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-12 06:30:17.974: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-12 06:31:19.395: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-12 06:31:19.395: [INFO] Profiles total count: 1
+2026-12-12 06:31:19.395: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-12T06:30:17.785Z
+2026-12-12 06:31:19.395: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-12 06:31:19.395: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-12T06:30:17.785Z
+2026-12-12 06:31:19.395: [INFO] OnDoneLoading sync enabled: 0
+2026-12-12 06:31:19.395: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-12 06:31:19.395: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-12 06:31:19.395: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-12 06:32:54.445: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-12 06:33:36.247: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-12 06:33:36.247: [INFO] Profiles total count: 1
+2026-12-12 06:33:36.247: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-12T06:32:54.350Z
+2026-12-12 06:33:36.247: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-12 06:33:36.247: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-12T06:32:54.350Z
+2026-12-12 06:33:36.247: [INFO] OnDoneLoading sync enabled: 0
+2026-12-12 06:33:36.247: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-12 06:33:36.247: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-12 06:33:36.247: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-12 06:41:25.867: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-12 06:41:34.639: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-12 06:41:34.640: [INFO] Profiles total count: 1
+2026-12-12 06:41:34.640: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-12T06:40:21.618Z
+2026-12-12 06:41:34.640: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-12 06:41:34.640: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-12T06:40:21.618Z
+2026-12-12 06:41:34.640: [INFO] OnDoneLoading sync enabled: 0
+2026-12-12 06:41:34.640: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-12 06:41:34.640: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-12 06:41:34.640: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-12 06:45:35.460: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-12 06:45:47.255: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-12 06:45:47.255: [INFO] Profiles total count: 1
+2026-12-12 06:45:47.255: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-12T06:45:35.311Z
+2026-12-12 06:45:47.255: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-12 06:45:47.255: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-12T06:45:35.311Z
+2026-12-12 06:45:47.255: [INFO] OnDoneLoading sync enabled: 0
+2026-12-12 06:45:47.255: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-12 06:45:47.255: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-12 06:45:47.255: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 03:40:25.920: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 03:40:25.920: [INFO] Profiles total count: 1
+2026-12-13 03:40:25.920: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-12T07:06:54.839Z
+2026-12-13 03:40:25.920: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 03:40:25.920: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-12T07:06:54.839Z
+2026-12-13 03:40:25.920: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 03:40:25.920: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 03:40:25.920: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 03:40:25.920: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 03:40:30.382: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 03:40:45.003: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 03:40:45.003: [INFO] Profiles total count: 1
+2026-12-13 03:40:45.003: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-12T07:06:54.839Z
+2026-12-13 03:40:45.003: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 03:40:45.003: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-12T07:06:54.839Z
+2026-12-13 03:40:45.003: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 03:40:45.003: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 03:40:45.003: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 03:40:45.003: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 03:51:57.906: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 04:30:31.887: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 04:30:31.887: [INFO] Profiles total count: 1
+2026-12-13 04:30:31.887: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T03:47:18.520Z
+2026-12-13 04:30:31.887: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 04:30:31.887: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T03:47:18.520Z
+2026-12-13 04:30:31.887: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 04:30:31.887: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 04:30:31.887: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 04:30:31.887: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 04:31:43.258: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 04:32:11.931: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 04:32:11.931: [INFO] Profiles total count: 1
+2026-12-13 04:32:11.931: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T04:31:43.128Z
+2026-12-13 04:32:11.931: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 04:32:11.931: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T04:31:43.128Z
+2026-12-13 04:32:11.931: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 04:32:11.931: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 04:32:11.931: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 04:32:11.931: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 04:32:23.217: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 04:32:29.127: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 04:32:29.127: [INFO] Profiles total count: 1
+2026-12-13 04:32:29.127: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T04:32:23.168Z
+2026-12-13 04:32:29.128: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 04:32:29.128: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T04:32:23.168Z
+2026-12-13 04:32:29.128: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 04:32:29.128: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 04:32:29.128: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 04:32:29.128: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 04:34:39.296: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 09:16:43.329: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 09:16:43.329: [INFO] Profiles total count: 1
+2026-12-13 09:16:43.329: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T04:34:39.173Z
+2026-12-13 09:16:43.329: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 09:16:43.329: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T04:34:39.173Z
+2026-12-13 09:16:43.329: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 09:16:43.329: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 09:16:43.329: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 09:16:43.329: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 09:31:57.006: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 09:33:40.887: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 09:33:40.887: [INFO] Profiles total count: 1
+2026-12-13 09:33:40.887: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T09:31:56.894Z
+2026-12-13 09:33:40.887: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 09:33:40.887: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T09:31:56.894Z
+2026-12-13 09:33:40.887: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 09:33:40.887: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 09:33:40.887: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 09:33:40.887: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 09:41:41.265: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 09:41:51.859: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 09:41:51.859: [INFO] Profiles total count: 1
+2026-12-13 09:41:51.859: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T09:41:41.111Z
+2026-12-13 09:41:51.859: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 09:41:51.859: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T09:41:41.111Z
+2026-12-13 09:41:51.859: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 09:41:51.859: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 09:41:51.859: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 09:41:51.859: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 09:48:22.218: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 09:48:29.379: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 09:48:29.379: [INFO] Profiles total count: 1
+2026-12-13 09:48:29.379: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T09:48:22.160Z
+2026-12-13 09:48:29.379: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 09:48:29.379: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T09:48:22.160Z
+2026-12-13 09:48:29.379: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 09:48:29.379: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 09:48:29.379: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 09:48:29.379: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 09:50:25.908: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 09:50:32.562: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 09:50:32.562: [INFO] Profiles total count: 1
+2026-12-13 09:50:32.562: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T09:48:22.160Z
+2026-12-13 09:50:32.562: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 09:50:32.562: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T09:48:22.160Z
+2026-12-13 09:50:32.562: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 09:50:32.562: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 09:50:32.562: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 09:50:32.562: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 09:50:47.700: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 09:50:55.069: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 09:50:55.069: [INFO] Profiles total count: 1
+2026-12-13 09:50:55.069: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T09:50:47.552Z
+2026-12-13 09:50:55.069: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 09:50:55.069: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T09:50:47.552Z
+2026-12-13 09:50:55.069: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 09:50:55.069: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 09:50:55.069: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 09:50:55.069: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 10:28:48.258: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 23:12:20.568: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 23:12:20.568: [INFO] Profiles total count: 1
+2026-12-13 23:12:20.568: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T10:28:48.192Z
+2026-12-13 23:12:20.568: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 23:12:20.568: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T10:28:48.192Z
+2026-12-13 23:12:20.568: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 23:12:20.568: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 23:12:20.568: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 23:12:20.568: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 23:19:40.387: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 23:19:40.387: [INFO] Profiles total count: 1
+2026-12-13 23:19:40.387: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T23:12:59.916Z
+2026-12-13 23:19:40.387: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 23:19:40.387: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T23:12:59.916Z
+2026-12-13 23:19:40.387: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 23:19:40.387: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 23:19:40.387: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 23:19:40.387: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 23:20:46.879: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 23:22:26.580: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 23:22:26.580: [INFO] Profiles total count: 1
+2026-12-13 23:22:26.580: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T23:20:46.730Z
+2026-12-13 23:22:26.580: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 23:22:26.580: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T23:20:46.730Z
+2026-12-13 23:22:26.580: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 23:22:26.580: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 23:22:26.580: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 23:22:26.580: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 23:32:36.817: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 23:33:42.972: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 23:33:42.972: [INFO] Profiles total count: 1
+2026-12-13 23:33:42.972: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T23:32:36.644Z
+2026-12-13 23:33:42.972: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 23:33:42.972: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T23:32:36.644Z
+2026-12-13 23:33:42.972: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 23:33:42.972: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 23:33:42.972: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 23:33:42.972: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 23:33:48.912: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 23:33:54.670: [INFO] CurrentProfilePath: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 23:33:54.670: [INFO] Profiles total count: 1
+2026-12-13 23:33:54.670: [INFO] Profile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T23:32:36.644Z
+2026-12-13 23:33:54.670: [INFO] LastUsedProfileDir: C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default
+2026-12-13 23:33:54.670: [INFO] MostRecentlyActiveProfile: name=Profile 1 path=C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Debug\net11.0-windows\Pearl.exe.WebView2\EBWebView\Default lastActive=2026-12-13T23:32:36.644Z
+2026-12-13 23:33:54.670: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 23:33:54.670: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 23:33:54.670: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 23:33:54.670: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
