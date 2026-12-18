@@ -33,6 +33,10 @@ public partial class MainWindow : Window
     private bool _isFullscreen;
     private WindowState _prevWindowState = WindowState.Normal;
     private WindowStyle _prevWindowStyle = WindowStyle.SingleBorderWindow;
+    private ResizeMode _prevResizeMode = ResizeMode.CanResize;
+    private Rect _prevBounds; // restore bounds (DIPs) saved when entering fullscreen
+    private bool _prevTopmost;
+    private bool _elementDrivenFullscreen; // fullscreen was started by a page element (iframe/video), not Pearl's own button
     private static readonly HttpClient _vidlinkHttp = new();
 
     private HttpListener? _vidlinkListener;
@@ -141,24 +145,107 @@ public partial class MainWindow : Window
         DwmSetWindowAttribute(hwnd, 35, ref captionColor, sizeof(int));
     }
 
+    // WPF clamps a maximized window (even with WindowStyle.None) to the monitor's WORK area, which excludes the
+    // taskbar. True fullscreen therefore keeps the window in the Normal state and sizes it to the whole monitor
+    // rectangle (rcMonitor) with SetWindowPos; Windows then also hides the taskbar behind the foreground window.
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public int cbSize;
+        public NativeRect rcMonitor; // full monitor bounds, in physical pixels
+        public NativeRect rcWork;    // work area (monitor minus taskbar) - deliberately not used
+        public uint dwFlags;
+    }
+
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_FRAMECHANGED = 0x0020;
+    private static readonly IntPtr HWND_TOP = IntPtr.Zero;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MonitorInfo info);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+    private bool TryCoverCurrentMonitor()
+    {
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return false;
+
+        var info = new MonitorInfo { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), ref info)) return false;
+
+        var r = info.rcMonitor;
+        return SetWindowPos(hwnd, HWND_TOP, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top,
+            SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+
     private void ToggleFullscreen()
     {
-        if (!_isFullscreen)
-        {
-            _prevWindowState = WindowState;
-            _prevWindowStyle = WindowStyle;
+        _elementDrivenFullscreen = false; // an explicit toggle from Pearl's UI always wins
+        SetFullscreen(!_isFullscreen);
+    }
 
-            WindowStyle = WindowStyle.None;
-            ResizeMode = ResizeMode.NoResize;
-            WindowState = WindowState.Maximized;
-            _isFullscreen = true;
-        }
-        else
+    private void SetFullscreen(bool on)
+    {
+        if (on != _isFullscreen)
         {
-            WindowStyle = _prevWindowStyle;
-            ResizeMode = ResizeMode.CanResize;
-            WindowState = _prevWindowState;
-            _isFullscreen = false;
+            if (on)
+            {
+                _prevWindowState = WindowState;
+                _prevWindowStyle = WindowStyle;
+                _prevResizeMode = ResizeMode;
+                _prevTopmost = Topmost;
+                _prevBounds = RestoreBounds; // the normal-size bounds, even if currently maximized
+
+                // Leave Maximized first: a maximized window is pinned to the work area and ignores SetWindowPos.
+                WindowState = WindowState.Normal;
+                WindowStyle = WindowStyle.None;
+                ResizeMode = ResizeMode.NoResize;
+                _isFullscreen = true;
+
+                if (!TryCoverCurrentMonitor())
+                {
+                    // Could not get monitor bounds: fall back to maximized so fullscreen still works.
+                    WindowState = WindowState.Maximized;
+                }
+
+                // Above the taskbar while active (Deactivated drops it again).
+                Topmost = IsActive;
+            }
+            else
+            {
+                _isFullscreen = false;
+                _elementDrivenFullscreen = false;
+
+                // If a page element is still fullscreen (leaving via Pearl's own button), end it too.
+                if (WebUI.CoreWebView2?.ContainsFullScreenElement == true)
+                {
+                    _ = WebUI.CoreWebView2.ExecuteScriptAsync("document.fullscreenElement && document.exitFullscreen()");
+                }
+
+                Topmost = _prevTopmost;
+                WindowState = WindowState.Normal;
+                WindowStyle = _prevWindowStyle;
+                ResizeMode = _prevResizeMode;
+
+                if (!_prevBounds.IsEmpty)
+                {
+                    Left = _prevBounds.Left;
+                    Top = _prevBounds.Top;
+                    Width = _prevBounds.Width;
+                    Height = _prevBounds.Height;
+                }
+
+                if (_prevWindowState == WindowState.Maximized) WindowState = WindowState.Maximized;
+            }
         }
 
         var json = JsonSerializer.Serialize(new
@@ -296,32 +383,27 @@ public partial class MainWindow : Window
     }
 
     public MainWindow()
-{
-    string logFile = Path.Combine(Path.GetTempPath(), "pearl-startup.txt");
-    File.AppendAllText(logFile, $"{DateTime.UtcNow:O} - MainWindow ctor start\n");
-
-    try
     {
+        File.AppendAllText(
+            Path.Combine(Path.GetTempPath(), "pearl-startup.txt"),
+            $"{DateTime.UtcNow:O} - MainWindow ctor before InitializeComponent\n"
+        );
         InitializeComponent();
-        File.AppendAllText(logFile, $"{DateTime.UtcNow:O} - InitializeComponent OK\n");
-    }
-    catch (Exception ex)
-    {
-        File.AppendAllText(logFile, $"{DateTime.UtcNow:O} - InitializeComponent FAILED: {ex}\n");
-        throw;
-    }
+        File.AppendAllText(
+            Path.Combine(Path.GetTempPath(), "pearl-startup.txt"),
+            $"{DateTime.UtcNow:O} - MainWindow ctor after InitializeComponent\n"
+        );
+        Loaded += MainWindow_Loaded;
+        Closed += MainWindow_Closed;
 
-    Loaded += MainWindow_Loaded;
-    Closed += MainWindow_Closed;
-}
+        // While fullscreen, stay above the taskbar only while Pearl is the active window, so Alt+Tab, other apps and
+        // message boxes still show on top of it.
+        Activated += (_, _) => { if (_isFullscreen) Topmost = true; };
+        Deactivated += (_, _) => { if (_isFullscreen) Topmost = false; };
+    }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
 {
-    File.AppendAllText(
-        Path.Combine(Path.GetTempPath(), "pearl-startup.txt"),
-        $"{DateTime.UtcNow:O} - MainWindow_Loaded entered\n"
-    );
-    
     var bootSw = System.Diagnostics.Stopwatch.StartNew();
     ApplyDarkTitleBar();
     StartVidlinkProxyListener();
@@ -342,6 +424,13 @@ public partial class MainWindow : Window
         await WebUI.EnsureCoreWebView2Async(env);
         TorrentEngine.LogPerf($"[PERF] WebView2 ready at {bootSw.ElapsedMilliseconds}ms");
 
+        WebUI.CoreWebView2.IsDocumentPlayingAudioChanged += (_, _) =>
+        WebUI.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new
+        {
+            type = "AUDIO_STATE",
+            playing = WebUI.CoreWebView2.IsDocumentPlayingAudio
+        }));
+
         WebUI.CoreWebView2.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.None;
 
         WebUI.CoreWebView2.NewWindowRequested += (_, args) => args.Handled = true;
@@ -354,6 +443,23 @@ public partial class MainWindow : Window
         };
 
         WebUI.CoreWebView2.WebMessageReceived += WebUI_WebMessageReceived;
+
+        // Element fullscreen (an iframe's own fullscreen button, <video>.requestFullscreen(), Vidrift without fs=parent...)
+        // only fills the WebView2 control. Make the whole window follow it so it covers the taskbar too.
+        WebUI.CoreWebView2.ContainsFullScreenElementChanged += (_, _) =>
+        {
+            bool element = WebUI.CoreWebView2.ContainsFullScreenElement;
+            if (element && !_isFullscreen)
+            {
+                _elementDrivenFullscreen = true;
+                SetFullscreen(true);
+            }
+            else if (!element && _elementDrivenFullscreen)
+            {
+                SetFullscreen(false);
+            }
+        };
+        WebUI.CoreWebView2.IsDocumentPlayingAudioChanged += (_, _) => PostAudioState();
 
         // Extract wwwroot off the UI thread so cold starts don't stall rendering
         string wwwrootPath = await Task.Run(EnsureWwwrootExtracted);
@@ -509,6 +615,22 @@ public partial class MainWindow : Window
                 try { oldMedia.Dispose(); } catch { }
             }
         });
+    }
+
+    // Tells the web UI whether the embedded page (including iframes) is currently producing audio.
+    // The UI uses this so embed watch-time only counts while something is actually playing.
+    private void PostAudioState()
+    {
+        try
+        {
+            var json = JsonSerializer.Serialize(new
+            {
+                type = "AUDIO_STATE",
+                playing = WebUI.CoreWebView2?.IsDocumentPlayingAudio ?? false
+            });
+            WebUI.CoreWebView2?.PostWebMessageAsJson(json);
+        }
+        catch { }
     }
 
     private void PostPlaybackStatus(string type, long generation, string message)
@@ -768,7 +890,7 @@ public partial class MainWindow : Window
         {
             // 40-second ceiling for torrent metadata/peer discovery so dead swarms never spin forever
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(requestToken);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(40));
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(60));
             CancellationToken effectiveToken = timeoutCts.Token;
 
             try

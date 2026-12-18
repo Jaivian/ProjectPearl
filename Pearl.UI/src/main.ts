@@ -1648,6 +1648,21 @@ let currentPlaySeason = 1;
 let currentPlayEpisode = 1;
 let currentPlaybackSeconds = 0;
 let currentDurationSeconds: number | undefined;
+
+// Watch-progress tracking state (see saveWatchProgress)
+const PROGRESS_SAVE_INTERVAL_MS = 5000;
+let lastKnownPlaybackSeconds = 0;
+let lastProgressSaveAt = 0;
+let allowProgressReset = false; // true only after an explicit restart of the current episode
+
+// Embed fallback: most embed providers (Vidrift, VidSrc, autoembed, ...) are cross-origin iframes that never
+// report their playback position, so for those we count the time the embed is actually open instead.
+let embedFallbackBaseSeconds = 0; // progress already saved for this episode when playback started
+let embedFallbackElapsedMs = 0; // time the embed has been open this session
+let embedFallbackLastTick = 0;
+let embedReportedPosition = false; // true once the embed sends real position events -> fallback turns off
+let documentPlayingAudio = false; // from the host: the web page (incl. iframes) is producing audio right now
+let hostReportsAudioState = false; // true once the host has sent any AUDIO_STATE; older hosts never do
 let seasonEpisodesMap = new Map<number, EpisodeInfo[]>();
 let availableSeasons: number[] = [];
 
@@ -1657,6 +1672,27 @@ let availableSeasons: number[] = [];
 
 const VIDRIFT_BASE = 'https://embed.vidrift.net';
 const VIDRIFT_SOURCE_NAME = 'Vidrift';
+// Vidrift is served from both domains (it can redirect between them), so accept either as a trusted origin.
+const VIDRIFT_ORIGINS = ['https://embed.vidrift.net', 'https://embed.vidrift.in'];
+// fs=parent: the player's fullscreen button sends `vidrift:fullscreen` to Pearl instead of fullscreening only the
+// iframe, so Vidrift gets the same app-level fullscreen as the built-in player (see handleVidriftFullscreenMessage).
+const VIDRIFT_QUERY = 'fs=parent';
+let fullscreenPendingTarget: boolean | null = null; // fullscreen change asked of the host, not yet confirmed
+
+/** Returns the trusted Vidrift origin of a stream URL, or null when it is not a Vidrift embed. */
+function getVidriftOrigin(stream: StreamingSource | null): string | null {
+  if (!stream) return null;
+  try {
+    const origin = new URL(stream.magnetOrURL).origin;
+    return VIDRIFT_ORIGINS.includes(origin) ? origin : null;
+  } catch {
+    return null;
+  }
+}
+
+function isVidriftStream(stream: StreamingSource | null): boolean {
+  return getVidriftOrigin(stream) !== null;
+}
 
 export type VidriftMediaRequest =
   | { kind: 'movie'; tmdbId: string | number }
@@ -1708,7 +1744,7 @@ function getVidriftSource(item: MediaItem, season: number, episode: number): Str
     quality: 'Auto',
     size: 'Embed',
     seeders: 0,
-    magnetOrURL: url
+    magnetOrURL: `${url}?${VIDRIFT_QUERY}`
   };
 }
 
@@ -1719,7 +1755,8 @@ async function getEmbedStreamsWithVidrift(
 ): Promise<StreamingSource[]> {
   const streams = await getEmbedStreams(item, season, episode);
   const vidrift = getVidriftSource(item, season, episode);
-  if (!vidrift || streams.some((s) => s.magnetOrURL === vidrift.magnetOrURL)) {
+  const bare = (u: string) => u.split('?')[0];
+  if (!vidrift || streams.some((s) => bare(s.magnetOrURL) === bare(vidrift.magnetOrURL))) {
     return streams;
   }
   return [vidrift, ...streams];
@@ -1800,6 +1837,7 @@ function armEmbedLoadTimer(): void {
 embedIframe.addEventListener('load', () => {
   if (embedIframe.getAttribute('src') === 'about:blank' || embedIframe.style.display === 'none') return;
   clearEmbedLoadTimer();
+  sendFullscreenStateToVidrift();
 });
 
 /** Stops any active LibVLC/torrent stream before an embed is shown. */
@@ -2118,6 +2156,10 @@ btnPrevEp?.addEventListener('click', async () => {
 
   if (currentPlaybackSeconds > 5) {
     currentPlaybackSeconds = 0;
+    lastKnownPlaybackSeconds = 0;
+    allowProgressReset = true; // explicit restart: let progress start over from 0
+    embedFallbackBaseSeconds = 0;
+    embedFallbackElapsedMs = 0;
     timelineProgress.style.width = '0%';
     if (playerMode === 'iframe' && /^https?:\/\//i.test(currentPlayStream.magnetOrURL)) {
       const urlObj = new URL(currentPlayStream.magnetOrURL);
@@ -2222,6 +2264,12 @@ function startPlayback(
   currentPlayEpisode = episode;
   currentPlaybackSeconds = 0;
   currentDurationSeconds = undefined;
+  lastKnownPlaybackSeconds = 0;
+  lastProgressSaveAt = 0;
+  allowProgressReset = false;
+  embedFallbackElapsedMs = 0;
+  embedFallbackBaseSeconds = 0;
+  embedReportedPosition = false;
 
   if (context?.seasonEpisodesMap) {
     seasonEpisodesMap = context.seasonEpisodesMap;
@@ -2231,6 +2279,14 @@ function startPlayback(
   }
 
   recordPlaybackStartInHistory(currentBaseItem ?? item, season, episode);
+  {
+    const saved = Number(
+      getWatchHistoryEntry((currentBaseItem ?? item).id)?.episodes?.[episodeProgressKey(season, episode)]
+        ?.secondsWatched ?? 0
+    );
+    // The 2s "started" mark is not real progress.
+    embedFallbackBaseSeconds = saved > HISTORY_START_MARK_SECONDS ? saved : 0;
+  }
 
   timelineProgress.style.width = '0%';
   timeDisplay.textContent = '00:00 / 00:00';
@@ -2347,6 +2403,21 @@ function startPlayback(
 }
 
 function stopPlayback(options?: { keepItemContext?: boolean }) {
+  // Flush the last known position BEFORE teardown clears the item context.
+  saveWatchProgress(true);
+
+  // Closing a Vidrift player must not leave the app stuck in fullscreen: tell the iframe it is off (while it is
+  // still loaded) and ask the host / browser to leave fullscreen. Episode switches keep fullscreen.
+  if (!options?.keepItemContext && isVidriftStream(currentPlayStream)) {
+    sendFullscreenStateToVidrift(false);
+    if (isFullscreen) {
+      if ((window as any).chrome?.webview) toggleFullscreen();
+      else if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    }
+  }
+  lastKnownPlaybackSeconds = 0;
+  documentPlayingAudio = false;
+
   activePlaybackGeneration += 1;
   clearPlaybackUiFallbackTimer();
   embedActionToken += 1;
@@ -2367,6 +2438,7 @@ function stopPlayback(options?: { keepItemContext?: boolean }) {
   }
 
   document.body.classList.remove('playing-mode', 'iframe-mode');
+  playerOverlay.style.display = '';
   playerOverlay.classList.add('hidden');
   document.body.style.cursor = 'default';
   setBuffering(false);
@@ -2378,7 +2450,34 @@ function stopPlayback(options?: { keepItemContext?: boolean }) {
   }
 }
 
+// A fullscreen Vidrift embed has its own title bar and controls (and its own fullscreen/exit button), so Pearl's HUD
+// (title, back, episode/source buttons) must not sit on top of it, whichever side started fullscreen.
+function isHudSuppressedByFullscreen(): boolean {
+  return (
+    isFullscreen &&
+    playerMode === 'iframe' &&
+    document.body.classList.contains('iframe-mode') &&
+    isVidriftStream(currentPlayStream)
+  );
+}
+
+function syncHudWithFullscreen(): void {
+  if (isHudSuppressedByFullscreen()) {
+    playerOverlay.classList.remove('visible');
+    playerOverlay.style.display = 'none';
+    return;
+  }
+  const wasHidden = playerOverlay.style.display === 'none';
+  playerOverlay.style.display = '';
+  // Iframe-mode HUD never auto-hides, so bring it back when leaving fullscreen.
+  if (wasHidden && playerMode === 'iframe' && document.body.classList.contains('iframe-mode')) {
+    playerOverlay.classList.add('visible');
+  }
+}
+
 function showHudTemporarily() {
+  syncHudWithFullscreen();
+  if (isHudSuppressedByFullscreen()) return;
   if (playerMode === 'iframe') {
     playerOverlay.classList.add('visible');
     document.body.style.cursor = 'default';
@@ -2469,47 +2568,202 @@ btnPlayPause.addEventListener('click', () => {
   isPlaying = !isPlaying;
   btnPlayPause.textContent = isPlaying ? '❚❚' : '▶';
   sendToHost({ action: isPlaying ? 'RESUME_STREAM' : 'PAUSE_STREAM' });
+  if (!isPlaying) saveWatchProgress(true);
 });
 
-function handlePlayerProgressUpdate(currentSeconds: number, durationSeconds?: number) {
-  currentPlaybackSeconds = Math.max(0, currentSeconds);
-  if (typeof durationSeconds === 'number' && durationSeconds > 0) {
-    currentDurationSeconds = durationSeconds;
-  }
-  updateEpisodeNavButtons();
+// --- Watch progress tracking -------------------------------------------------------------------
+// Native LibVLC ticks arrive every ~500ms and iframe ticks several times a second, so history is
+// written at most every PROGRESS_SAVE_INTERVAL_MS during playback, and immediately on pause / end /
+// stop / back-to-browse (force = true).
 
+function saveWatchProgress(force = false): void {
   const targetItem = currentBaseItem ?? currentPlayItem;
-  if (!targetItem || currentPlaybackSeconds <= 1) return;
+  const seconds = lastKnownPlaybackSeconds;
+  if (!targetItem || seconds <= 1) return;
   if (!pearlSettings.recordWatchHistory) return;
+
+  const now = Date.now();
+  if (!force && now - lastProgressSaveAt < PROGRESS_SAVE_INTERVAL_MS) return;
 
   const epTitle = getSeasonEpisodesList(currentPlaySeason).find(
     (e) => e.episode === currentPlayEpisode
   )?.title;
 
+  lastProgressSaveAt = now;
   recordWatchProgress(
     targetItem,
     currentPlaySeason,
     currentPlayEpisode,
-    currentPlaybackSeconds,
+    seconds,
     currentDurationSeconds,
-    epTitle
+    epTitle,
+    // storage.ts ignores <=2s reset ticks and never moves progress backwards unless allowReset is set
+    { allowReset: allowProgressReset }
   );
+}
+
+function handlePlayerProgressUpdate(currentSeconds: number, durationSeconds?: number, force = false) {
+  currentPlaybackSeconds = Math.max(0, currentSeconds);
+  lastKnownPlaybackSeconds = currentPlaybackSeconds;
+  if (typeof durationSeconds === 'number' && durationSeconds > 0) {
+    currentDurationSeconds = durationSeconds;
+  }
+  updateEpisodeNavButtons();
+  saveWatchProgress(force);
+}
+
+// Embeds that don't report a position: count the time the embed is actually playing audio. The host reports
+// that through AUDIO_STATE (WebView2 IsDocumentPlayingAudio), so loading screens, server pickers and pauses
+// don't count. This is "time spent watching", not a video position: it can't see seeks, and it keeps adding
+// to the total saved on earlier visits to the same episode.
+function embedFallbackTick(): void {
+  const now = Date.now();
+  const delta = Math.min(now - embedFallbackLastTick, 2000); // clamp so sleep/resume gaps aren't counted
+  embedFallbackLastTick = now;
+
+  if (playerMode !== 'iframe' || !document.body.classList.contains('iframe-mode')) return;
+  if (document.hidden || embedReportedPosition || !currentPlayItem) return;
+  // Inside the desktop app, only count while audio is really playing, but only if the host reports that. A host
+  // that never sends AUDIO_STATE would otherwise leave documentPlayingAudio false forever, nothing would be
+  // counted and history would stay at the 2s start mark. In a plain browser (no host), or with a host that
+  // doesn't report audio, count the time the embed is open instead.
+  const hasHost = Boolean((window as any).chrome?.webview);
+  if (hasHost && hostReportsAudioState && !documentPlayingAudio) return;
+
+  embedFallbackElapsedMs += delta;
+  lastKnownPlaybackSeconds = embedFallbackBaseSeconds + embedFallbackElapsedMs / 1000;
+  saveWatchProgress(false);
+}
+embedFallbackLastTick = Date.now();
+window.setInterval(embedFallbackTick, 1000);
+
+/**
+ * Pulls { eventName, seconds, duration } out of the different shapes embeds use for player events:
+ *   flat:    { type: 'PLAYER_EVENT', event, currentTime, duration }          (built-in HLS bridge)
+ *   nested:  { type: 'PLAYER_EVENT', data: { event, currentTime, duration } }
+ *   info:    { event: 'time_update', info: { currentTime, duration } }
+ */
+function parsePlayerEventMessage(msg: any): { eventName: string; seconds: number; duration?: number } | null {
+  if (!msg || typeof msg !== 'object') return null;
+
+  const inner = msg.data && typeof msg.data === 'object' ? msg.data : null;
+  const payload = inner ?? msg;
+  const info = (payload.info && typeof payload.info === 'object' ? payload.info : null) ?? payload;
+
+  const rawName = payload.event ?? msg.event ?? (typeof msg.type === 'string' && msg.type !== 'PLAYER_EVENT' ? msg.type : '');
+  const looksLikePlayerEvent =
+    msg.type === 'PLAYER_EVENT' || (typeof rawName === 'string' && rawName !== '' && info.currentTime !== undefined);
+  if (!looksLikePlayerEvent) return null;
+
+  // 'time_update' / 'timeupdate' / 'video_pause' -> 'timeupdate' / 'videopause'
+  const eventName = String(rawName).toLowerCase().replace(/[^a-z]/g, '');
+  const seconds = Number(info.currentTime ?? info.time ?? info.seconds ?? payload.currentTime ?? payload.time);
+  const dur = Number(info.duration ?? payload.duration);
+  if (!Number.isFinite(seconds) || seconds < 0) return null;
+
+  return { eventName, seconds, duration: Number.isFinite(dur) && dur > 0 ? dur : undefined };
+}
+
+// Vidrift (fs=parent) asks Pearl to enter/leave fullscreen. Pearl owns fullscreen: in the desktop app that is the
+// host window (TOGGLE_FULLSCREEN, same as the built-in player); in a plain browser it is the document.
+function sendFullscreenStateToVidrift(on: boolean = isFullscreen): void {
+  const origin = getVidriftOrigin(currentPlayStream);
+  if (playerMode !== 'iframe' || !origin) return;
+  try {
+    embedIframe.contentWindow?.postMessage({ type: 'vidrift:fullscreen-state', on }, origin);
+  } catch {
+    // iframe not ready: it is told again on load
+  }
+}
+
+// Returns true when the message was a vidrift:fullscreen request (handled or deliberately ignored).
+function handleVidriftFullscreenMessage(event: MessageEvent, msg: any): boolean {
+  if (!msg || typeof msg !== 'object' || msg.type !== 'vidrift:fullscreen') return false;
+
+  // This changes the app window, so only honour it from the Vidrift frame Pearl is currently showing.
+  if (
+    !VIDRIFT_ORIGINS.includes(event.origin) ||
+    event.origin !== getVidriftOrigin(currentPlayStream) ||
+    event.source !== embedIframe.contentWindow ||
+    playerMode !== 'iframe' ||
+    !isVidriftStream(currentPlayStream)
+  ) {
+    return true;
+  }
+
+  // `on` is optional: a bare vidrift:fullscreen message means "toggle".
+  const wantOn = typeof msg.on === 'boolean' ? msg.on : !(fullscreenPendingTarget ?? isFullscreen);
+  if ((window as any).chrome?.webview) {
+    // Ignore repeats: the host answers asynchronously (FULLSCREEN_STATE), so isFullscreen lags a request.
+    if (wantOn === fullscreenPendingTarget) return true;
+    if (wantOn === isFullscreen) {
+      sendFullscreenStateToVidrift(); // already there: just re-sync the iframe
+      return true;
+    }
+    fullscreenPendingTarget = wantOn;
+    window.setTimeout(() => {
+      if (fullscreenPendingTarget === wantOn) fullscreenPendingTarget = null; // host never answered
+    }, 2000);
+    toggleFullscreen();
+  } else if (wantOn) {
+    // Plain browser: must run inside this handler so the viewer's click still counts as the gesture.
+    void document.documentElement.requestFullscreen?.().catch(() => {});
+  } else if (document.fullscreenElement) {
+    void document.exitFullscreen().catch(() => {});
+  }
+  return true;
+}
+
+// Plain-browser fullscreen changes (host fullscreen is reported through FULLSCREEN_STATE instead).
+document.addEventListener('fullscreenchange', () => {
+  if ((window as any).chrome?.webview) return;
+  applyFullscreenState(Boolean(document.fullscreenElement));
+});
+
+// 'pause' = save now (pause / ended / unpaused), 'tick' = periodic position, 'other' = ignore.
+// Vidrift's periodic tick is 'vidrift:progress' (-> 'vidriftprogress'), so it must be recognised by name:
+// it is not called 'timeupdate'.
+function classifyPlayerEvent(eventName: string): 'pause' | 'tick' | 'other' {
+  if (eventName.includes('pause') || eventName.includes('end')) return 'pause';
+  if (eventName.includes('timeupdate') || eventName.includes('seeked') || eventName.includes('progress')) return 'tick';
+  return 'other';
 }
 
 window.addEventListener('message', (event: MessageEvent) => {
   const raw = event.data;
   if (!raw) return;
-  const data = typeof raw === 'string' ? (() => { try { return JSON.parse(raw); } catch { return null; } })() : raw;
-  if (!data || data.type !== 'PLAYER_EVENT') return;
+  const msg = typeof raw === 'string' ? (() => { try { return JSON.parse(raw); } catch { return null; } })() : raw;
 
-  if (data.event === 'timeupdate') {
-    const sec = Number(data.currentTime ?? data.seconds ?? 0);
-    const dur = Number(data.duration ?? 0);
-    if (sec > 1) {
-      handlePlayerProgressUpdate(sec, dur > 0 ? dur : undefined);
+  // Debug aid: in DevTools run  localStorage.setItem('pearl_debug_player_events', '1')  and reload.
+  try {
+    if (msg && localStorage.getItem('pearl_debug_player_events') === '1') {
+      console.log('[Pearl] iframe message from', event.origin, msg);
     }
+  } catch { /* ignore */ }
+
+  if (handleVidriftFullscreenMessage(event, msg)) return;
+
+  const parsed = parsePlayerEventMessage(msg);
+  if (!parsed) return;
+  const { eventName, seconds, duration } = parsed;
+  const kind = classifyPlayerEvent(eventName);
+
+  if (kind === 'pause') {
+    handlePlayerProgressUpdate(seconds, duration, true);
+  } else if (kind === 'tick') {
+    // Only a real position tick turns the time-open fallback off. Other messages that merely carry a
+    // currentTime (unpaused, ui-visible, state, ...) must not: they never get saved, so switching the
+    // fallback off on them left progress stuck at the 2s start mark.
+    if (seconds > 1) embedReportedPosition = true;
+    handlePlayerProgressUpdate(seconds, duration);
   }
 });
+
+// Flush the last known position when the window is hidden or closed mid-playback, not only on in-app stop.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) saveWatchProgress(true);
+});
+window.addEventListener('pagehide', () => saveWatchProgress(true));
 
 (window as any).chrome?.webview?.addEventListener('message', (event: any) => {
   const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
@@ -2521,6 +2775,12 @@ window.addEventListener('message', (event: MessageEvent) => {
     data.type === 'PLAYBACK_STOPPED'
   ) {
     handlePlaybackStatusMessage(data as PlaybackStatusMessage);
+    return;
+  }
+
+  if (data.type === 'AUDIO_STATE') {
+    hostReportsAudioState = true;
+    documentPlayingAudio = Boolean(data.playing);
     return;
   }
 
@@ -2585,9 +2845,7 @@ window.addEventListener('message', (event: MessageEvent) => {
   }
 
   if (data.type === 'FULLSCREEN_STATE') {
-    isFullscreen = Boolean(data.isFullscreen);
-    btnFullscreen.textContent = isFullscreen ? '🗗' : '⛶';
-    btnFullscreen.title = isFullscreen ? 'Exit Fullscreen (Esc)' : 'Fullscreen (F)';
+    applyFullscreenState(Boolean(data.isFullscreen));
   }
 
   if (data.type === 'TRACKS_LOADED') {
@@ -2744,6 +3002,18 @@ let isFullscreen = false;
 
 function toggleFullscreen() {
   sendToHost({ action: 'TOGGLE_FULLSCREEN' });
+}
+
+// Single place where a confirmed fullscreen change lands (host FULLSCREEN_STATE or browser fullscreenchange):
+// updates the button, flags <body> so the player container can fill the viewport, and tells the Vidrift iframe.
+function applyFullscreenState(on: boolean): void {
+  isFullscreen = on;
+  fullscreenPendingTarget = null;
+  document.body.classList.toggle('app-fullscreen', on);
+  btnFullscreen.textContent = on ? '🗗' : '⛶';
+  btnFullscreen.title = on ? 'Exit Fullscreen (Esc)' : 'Fullscreen (F)';
+  syncHudWithFullscreen();
+  sendFullscreenStateToVidrift();
 }
 
 btnFullscreen?.addEventListener('click', toggleFullscreen);
