@@ -14,22 +14,27 @@ import {
   fetchTvSeasons,
   type EpisodeInfo
 } from './api';
+import { loadHomeRecommendations, peekHomeRecommendations } from './recommendations';
 import { deleteSource, getEmbedStreams, getOutOfBoxStreams, getSavedSources, saveSource } from './stream';
 import {
+  addToTotalBlockedCount,
   clearWatchHistory,
   episodeProgressKey,
   formatWatchDuration,
   getFavorites,
+  getTotalBlockedCount,
   getWatchHistoryEntry,
   getWatchHistorySorted,
+  isAdShieldEnabled,
   isFavorite,
   recordWatchProgress,
+  setAdShieldEnabled,
   toggleFavorite,
   type WatchHistoryEntry,
   type WatchedEpisodeProgress
 } from './storage';
 
-type NavCategory = 'all' | MediaCategory | 'favorites' | 'history' | 'settings';
+type NavCategory = 'home' | 'all' | MediaCategory | 'favorites' | 'history' | 'settings';
 
 interface UpdateStatusState {
   checking: boolean;
@@ -58,7 +63,7 @@ function sendToHost(payload: Record<string, unknown>) {
   }
 }
 
-let activeCategory: NavCategory = 'all';
+let activeCategory: NavCategory = 'home';
 let searchQuery = '';
 let searchDebounce: number | undefined;
 let isPlaying = false;
@@ -74,6 +79,9 @@ const heroBanner = document.getElementById('hero-banner')!;
 const carouselsContainer = document.getElementById('carousels-container')!;
 const detailModal = document.getElementById('detail-modal') as HTMLDialogElement;
 const modalBody = document.getElementById('modal-body')!;
+const detailView = document.getElementById('detail-view') as HTMLElement;
+const detailBody = document.getElementById('detail-body') as HTMLElement;
+const detailBackBtn = document.getElementById('detail-back-btn') as HTMLButtonElement;
 const playerOverlay = document.getElementById('player-overlay')!;
 const hudTitle = document.getElementById('hud-title')!;
 const hudStats = document.getElementById('hud-stream-stats')!;
@@ -413,6 +421,13 @@ function renderSettingsView(): void {
         </select>`
       )}
 
+      ${group('Privacy & ads')}
+      ${row(
+        'Ad &amp; Tracker Shield',
+        `Blocks popups, ads and trackers inside web/embed players (VidLink, VidSrc, VidRift...). Players and native/torrent playback are never touched. ${getTotalBlockedCount().toLocaleString()} blocked so far.`,
+        checkbox('settings-ad-shield', isAdShieldEnabled())
+      )}
+
       ${group('Watch history')}
       ${row(
         'Record watch history',
@@ -465,8 +480,19 @@ function renderSettingsView(): void {
     applyPatch({ recordWatchHistory: (e.target as HTMLInputElement).checked })
   );
 
+  document.getElementById('settings-ad-shield')?.addEventListener('change', (e) => {
+    const on = (e.target as HTMLInputElement).checked;
+    setAdShieldEnabled(on);
+    syncAdShieldToHost();
+    renderShield();
+    setSettingsStatus(on ? 'Ad & Tracker Shield is on.' : 'Ad & Tracker Shield is off.');
+  });
+
   document.getElementById('settings-reset')?.addEventListener('click', () => {
     const ok = commitSettings({ ...DEFAULT_SETTINGS });
+    setAdShieldEnabled(true);
+    syncAdShieldToHost();
+    renderShield();
     renderSettingsView();
     setSettingsStatus(ok ? 'Settings reset to defaults.' : 'Reset for this session, but could not be saved to storage.');
   });
@@ -528,7 +554,7 @@ function renderSettingsView(): void {
           ? 'Catalog cache cleared and reloaded.'
           : 'Cache cleared, but the catalogs could not be reloaded. They will load when you open a catalog tab or restart.'
       );
-    } else if (activeCategory === 'all') {
+    } else if (activeCategory === 'all' || activeCategory === 'home') {
       refreshCatalogView();
     }
   });
@@ -600,10 +626,9 @@ function renderUpdatesModalContent() {
 
       ${
         updateState.releaseNotes
-          ? `<div class="update-notes-box" style="margin-bottom: 14px;">${updateState.releaseNotes
-              .replace(/&/g, '&amp;')
-              .replace(/</g, '&lt;')
-              .replace(/>/g, '&gt;')}</div>`
+          ? `<div class="update-notes-box" style="margin-bottom: 14px;">${formatReleaseNotesHtml(
+              updateState.releaseNotes
+            )}</div>`
           : ''
       }
 
@@ -993,7 +1018,35 @@ async function refreshCatalogView() {
     return;
   }
 
-  if (activeCategory === 'all') {
+  if (activeCategory === 'home') {
+    // "Recommended For You": the cached row first (instant). If it is for different seeds or older than 6h it stays
+    // up while a fresh one loads.
+    const cachedRecs = peekHomeRecommendations();
+    const shown = Boolean(cachedRecs && cachedRecs.items.length > 0);
+    const renderRecs = (recs: MediaItem[]) =>
+      renderSections([{ title: 'Recommended For You', items: recs }], true);
+
+    if (shown) {
+      renderRecs(cachedRecs!.items);
+    } else {
+      carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">Loading recommendations...</p>`;
+    }
+
+    if (!cachedRecs?.fresh) {
+      const freshRecs = await loadHomeRecommendations();
+      if (viewToken !== catalogViewToken || activeCategory !== 'home') return;
+
+      if (freshRecs.length === 0) {
+        if (!shown) {
+          carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">No recommendations available right now.</p>`;
+        }
+        return;
+      }
+      const changed = freshRecs.map((i) => i.id).join() !== (cachedRecs?.items ?? []).map((i) => i.id).join();
+      // Swap the row in only while this view is still at the top, so the page never jumps under the user.
+      if (changed && (!shown || window.scrollY < 100)) renderRecs(freshRecs);
+    }
+  } else if (activeCategory === 'all') {
     renderSections(
       [
         { title: 'Trending Movies', items: moviesCache },
@@ -1095,6 +1148,79 @@ async function refreshCatalogView() {
 
 // Bumped every time the modal body is rebuilt, so late async results from an old modal are dropped.
 let modalSession = 0;
+
+// ---------------------------------------------------------------------------
+// Detail page (#detail-view): replaces the old detail modal. It swaps with #app-shell, uses the normal page scroll,
+// and remembers the home view's scroll position and focus so Back lands exactly where the user left.
+// ---------------------------------------------------------------------------
+let detailViewOpen = false;
+let detailReturnScrollY = 0;
+let detailReturnFocus: HTMLElement | null = null;
+let detailFavoritesChanged = false; // the hero heart was toggled: home cards must be re-synced on return
+
+// Home cards are not re-rendered while the detail page is open, so mirror the saved favorite state onto their hearts.
+function syncCardFavoriteButtons(): void {
+  document.querySelectorAll<HTMLElement>('.media-card').forEach((card) => {
+    const btn = card.querySelector<HTMLElement>('.card-fav-btn');
+    const id = card.dataset.mediaId;
+    if (!btn || !id) return;
+    const fav = isFavorite(id);
+    const label = fav ? 'Remove from Favorites' : 'Add to Favorites';
+    btn.classList.toggle('active', fav);
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('title', label);
+  });
+}
+
+function openDetailView(): void {
+  if (!detailViewOpen) {
+    detailReturnScrollY = window.scrollY;
+    detailReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    detailViewOpen = true;
+  }
+  detailView.hidden = false;
+  document.body.classList.add('detail-open');
+  window.scrollTo(0, 0);
+  detailBackBtn.focus({ preventScroll: true });
+}
+
+function closeDetailView(): void {
+  if (!detailViewOpen) return;
+  detailViewOpen = false;
+  modalSession++; // late async results for this page must not touch the next one
+  detailView.hidden = true;
+  detailBody.innerHTML = '';
+  document.body.classList.remove('detail-open');
+  window.scrollTo(0, detailReturnScrollY);
+  detailReturnFocus?.focus({ preventScroll: true });
+  detailReturnFocus = null;
+
+  if (detailFavoritesChanged) {
+    detailFavoritesChanged = false;
+    syncCardFavoriteButtons();
+    if (activeCategory === 'favorites' || activeCategory === 'home') {
+      // Favorites lists exactly the saved items; Home's recommendations are seeded from them. Both rebuild
+      // synchronously up to their first await, so the scroll position can be restored right after the call.
+      void refreshCatalogView();
+      window.scrollTo(0, detailReturnScrollY);
+    }
+  }
+}
+
+detailBackBtn.addEventListener('click', closeDetailView);
+window.addEventListener('keydown', (e) => {
+  if (!detailViewOpen || detailModal.open || isPlaying) return;
+  if (e.key === 'Escape' || e.key === 'BrowserBack' || e.key === 'GoBack') {
+    e.preventDefault();
+    closeDetailView();
+  }
+});
+// Mouse "back" button.
+window.addEventListener('mouseup', (e) => {
+  if (e.button !== 3 || !detailViewOpen || detailModal.open || isPlaying) return;
+  e.preventDefault();
+  closeDetailView();
+});
 
 // ---------------------------------------------------------------------------
 // Episode list: Audio / Subtitles filter for stream links (TV + Anime episode lists)
@@ -1275,59 +1401,92 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
   let seasonEpisodesMap = new Map<number, EpisodeInfo[]>();
   let availableSeasonNumbers: number[] = [];
 
-  modalBody.innerHTML = `
-    <div class="modal-header-banner" style="background-image: url('${item.backdrop || item.poster}')">
-      <button class="modal-close" id="close-modal-btn">✕</button>
-      <div style="position: relative; z-index: 2;">
-        <h2 style="font-size: 1.9rem;">${item.title}</h2>
-        <span style="color: var(--text-muted); font-size: 0.9rem;">${item.year} • ★ ${item.rating}${
-          historyMode ? ' • Watch History' : ''
-        }</span>
-      </div>
-    </div>
-    <div class="modal-body-inner">
-      <p style="color: var(--text-muted); line-height: 1.5; margin-top: 8px;">${item.overview}</p>
-      ${
-        isSeries
-          ? `
-        <div class="season-bar" id="season-bar" style="${item.category === 'tv' || historyMode ? '' : 'display: none;'}">
-          <label>Season <select id="season-select" class="hud-select"></select></label>
+  const panelTag = isSeries ? 'details' : 'div';
+  const panelHeadTag = isSeries ? 'summary' : 'div';
+  detailBody.innerHTML = `
+    <section class="detail-hero">
+      <div class="detail-hero-bg" style="background-image: url('${item.backdrop || item.poster}')"></div>
+      ${item.poster ? `<img class="detail-poster" src="${item.poster}" alt="" loading="lazy" onerror="this.remove()" />` : ''}
+      <div class="detail-hero-text">
+        <h2 class="detail-title">${item.title}</h2>
+        <span class="detail-meta">${item.year} • ★ ${item.rating}${historyMode ? ' • Watch History' : ''}</span>
+        <p class="detail-overview">${item.overview}</p>
+        <div class="detail-actions">
+          <button type="button" id="detail-play-btn" class="btn-primary detail-play-btn" disabled>▶ Play</button>
+          ${
+            historyMode
+              ? ''
+              : `<button type="button" id="detail-fav-btn" class="detail-fav-btn${isFavorite(item.id) ? ' active' : ''}" aria-pressed="${isFavorite(item.id)}" title="${isFavorite(item.id) ? 'Remove from Favorites' : 'Add to Favorites'}"><span class="detail-fav-icon" aria-hidden="true">♥</span><span class="detail-fav-label">${isFavorite(item.id) ? 'Favorited' : 'Add to Favorites'}</span></button>`
+          }
         </div>
-        <div class="episode-grid" id="episode-grid"><p class="episode-status">Loading episodes...</p></div>`
-          : ''
-      }
-      <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 20px; gap: 10px; flex-wrap: wrap;">
-        <h3 style="font-size: 1rem; margin: 0;">Available Streams</h3>
-        ${
-          isSeries
-            ? `<div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-          <div id="stream-filter-bar" style="display: flex; gap: 6px;">
-            <button type="button" class="pill active" data-stream-filter="all">All</button>
-            <button type="button" class="pill" data-stream-filter="http">⚡ Direct / Embed</button>
-            <button type="button" class="pill" data-stream-filter="torrent">🧲 Torrents</button>
+      </div>
+    </section>
+    ${
+      isSeries
+        ? `
+      <section class="detail-section">
+        <div class="season-bar" id="season-bar" style="${item.category === 'tv' || historyMode ? '' : 'display: none;'}">
+          <select id="season-select" class="hud-select" hidden></select>
+          <div class="season-strip" id="season-strip" role="group" aria-label="Seasons"></div>
+        </div>
+        <div class="episode-grid" id="episode-grid"><p class="episode-status">Loading episodes...</p></div>
+      </section>`
+        : ''
+    }
+    <section class="detail-section">
+      <${panelTag} class="sources-panel"${isSeries ? ' open' : ''}>
+        <${panelHeadTag} class="sources-head">
+          <h3 class="sources-title">Available Streams</h3>
+          <span class="sources-context" id="sources-context"></span>
+        </${panelHeadTag}>
+        <div class="sources-body">
+          <div class="sources-toolbar">
+            <div id="stream-filter-bar" style="display: flex; gap: 6px; flex-wrap: wrap;">
+              <button type="button" class="pill active" data-stream-filter="all">All</button>
+              <button type="button" class="pill" data-stream-filter="http">⚡ Direct / Embed</button>
+              <button type="button" class="pill" data-stream-filter="torrent">🧲 Torrents</button>
+            </div>
+            ${
+              isSeries
+                ? `<button type="button" class="pill${episodeStreamAudioSubMode === 'all' ? '' : ' active'}" id="episode-audio-filter-btn" title="Cycle stream links: All / Sub / Dub. ${pearlSettings.keepUntaggedLinks ? 'Links without audio or subtitle tags stay visible.' : 'Links without audio or subtitle tags are hidden in Sub/Dub (see Settings).'}">${episodeAudioSubButtonLabel(episodeStreamAudioSubMode)}</button>`
+                : ''
+            }
           </div>
-          <button type="button" class="pill${episodeStreamAudioSubMode === 'all' ? '' : ' active'}" id="episode-audio-filter-btn" title="Cycle stream links: All / Sub / Dub. ${pearlSettings.keepUntaggedLinks ? 'Links without audio or subtitle tags stay visible.' : 'Links without audio or subtitle tags are hidden in Sub/Dub (see Settings).'}">${episodeAudioSubButtonLabel(episodeStreamAudioSubMode)}</button>
-        </div>`
-            : `<div id="stream-filter-bar" style="display: flex; gap: 6px;">
-          <button type="button" class="pill active" data-stream-filter="all">All</button>
-          <button type="button" class="pill" data-stream-filter="http">⚡ Direct / Embed</button>
-          <button type="button" class="pill" data-stream-filter="torrent">🧲 Torrents</button>
-        </div>`
-        }
-      </div>
-      <div class="stream-list" id="modal-stream-list">
-        <p style="color: var(--text-muted); font-size: 0.9rem;">Finding streams...</p>
-      </div>
-    </div>
+          <div class="stream-list" id="modal-stream-list">
+            <p style="color: var(--text-muted); font-size: 0.9rem;">Finding streams...</p>
+          </div>
+        </div>
+      </${panelTag}>
+    </section>
   `;
 
-  document.getElementById('close-modal-btn')?.addEventListener('click', () => detailModal.close());
-  detailModal.showModal();
+  openDetailView();
 
   const streamList = document.getElementById('modal-stream-list')!;
+  const playBtn = document.getElementById('detail-play-btn') as HTMLButtonElement | null;
+  const favBtn = document.getElementById('detail-fav-btn') as HTMLButtonElement | null;
+
+  // Same toggle + saved state the card hearts use (toggleFavorite / isFavorite).
+  favBtn?.addEventListener('click', () => {
+    const nowFav = toggleFavorite(item);
+    favBtn.classList.toggle('active', nowFav);
+    favBtn.setAttribute('aria-pressed', String(nowFav));
+    favBtn.title = nowFav ? 'Remove from Favorites' : 'Add to Favorites';
+    const label = favBtn.querySelector('.detail-fav-label');
+    if (label) label.textContent = nowFav ? 'Favorited' : 'Add to Favorites';
+    detailFavoritesChanged = true;
+  });
+
+  // Play / Resume launches the top-ranked link already listed for the selected episode: it clicks that row, so it
+  // goes through the exact same startPlayback handler as picking the stream by hand.
+  playBtn?.addEventListener('click', () => {
+    streamList.querySelector<HTMLElement>('.source-row')?.click();
+  });
   const episodeGrid = document.getElementById('episode-grid');
   const seasonBar = document.getElementById('season-bar');
   const seasonSelect = document.getElementById('season-select') as HTMLSelectElement | null;
+  const seasonStrip = document.getElementById('season-strip');
+  const sourcesContext = document.getElementById('sources-context');
 
   const filterBar = document.getElementById('stream-filter-bar');
   let streamFilter: 'all' | 'http' | 'torrent' = 'all';
@@ -1364,6 +1523,16 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
     const streamSeason = selectedSeason;
     const streamEpisode = selectedEpisode;
     lastLoadedEpisodeKey = `${streamSeason}:${streamEpisode}`;
+    if (sourcesContext) {
+      sourcesContext.textContent = !isSeries ? '' : item.category === 'tv' ? `S${streamSeason} • E${streamEpisode}` : `Ep ${streamEpisode}`;
+    }
+    if (playBtn) {
+      const savedSeconds = Number(
+        getWatchHistoryEntry(item.id)?.episodes?.[episodeProgressKey(streamSeason, streamEpisode)]?.secondsWatched ?? 0
+      );
+      playBtn.disabled = true;
+      playBtn.textContent = savedSeconds > HISTORY_START_MARK_SECONDS ? '▶ Resume' : '▶ Play';
+    }
     rerenderStreams = null; // the previous episode's rows are gone; the filter button must not rerender them
     streamList.innerHTML = `<p style="color: var(--text-muted); font-size: 0.9rem;">Finding streams...</p>`;
     updateAudioSubButton();
@@ -1402,6 +1571,7 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
       streamList.innerHTML = '';
 
       if (visibleStreams.length === 0) {
+        if (playBtn) playBtn.disabled = true;
         streamList.innerHTML = `<p style="color: var(--text-muted); font-size: 0.9rem;">No streams match this filter.</p>`;
         return;
       }
@@ -1409,7 +1579,9 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
       visibleStreams.forEach((stream) => {
         const isHttp = !stream.magnetOrURL.toLowerCase().startsWith('magnet:?');
         const row = document.createElement('div');
-        row.className = 'stream-item';
+        row.className = 'stream-item source-row';
+        row.tabIndex = 0;
+        row.setAttribute('role', 'button');
         row.innerHTML = `
           <div>
             <div style="font-weight: 600; font-size: 0.92rem;">${stream.label}</div>
@@ -1429,8 +1601,15 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
             availableSeasons: availableSeasonNumbers
           })
         );
+        row.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            row.click();
+          }
+        });
         streamList.appendChild(row);
       });
+      if (playBtn) playBtn.disabled = false;
     };
 
     const embedStreams = await getEmbedStreamsWithVidrift(item, streamSeason, streamEpisode);
@@ -1537,7 +1716,6 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
     episodeGrid.appendChild(frag);
 
     markActiveEpisode();
-    episodeGrid.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
   };
 
   const loadEpisodes = async () => {
@@ -1617,7 +1795,32 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
 
     selectedSeason = seasonsList[0].number;
     if (seasonSelect) {
+      // Swipeable season pills drive the (hidden) select, so the selection logic below stays unchanged.
+      const syncSeasonPills = () => {
+        seasonStrip?.querySelectorAll<HTMLButtonElement>('.season-pill').forEach((pill) => {
+          const on = pill.dataset.season === seasonSelect.value;
+          pill.classList.toggle('active', on);
+          pill.setAttribute('aria-pressed', String(on));
+        });
+      };
+      seasonStrip?.replaceChildren(
+        ...seasonsList.map((s) => {
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = 'season-pill';
+          pill.dataset.season = String(s.number);
+          pill.textContent = s.name || `Season ${s.number}`;
+          pill.addEventListener('click', () => {
+            if (seasonSelect.value === String(s.number)) return;
+            seasonSelect.value = String(s.number);
+            seasonSelect.dispatchEvent(new Event('change'));
+          });
+          return pill;
+        })
+      );
+      seasonSelect.addEventListener('change', syncSeasonPills);
       seasonSelect.value = String(selectedSeason);
+      syncSeasonPills();
       seasonSelect.addEventListener('change', () => {
         selectedSeason = Number(seasonSelect.value);
         selectedEpisode = 1;
@@ -1700,7 +1903,7 @@ export type VidriftMediaRequest =
   | { kind: 'anime'; anilistId: string | number; episode: number };
 
 /** Optional external IDs on a MediaItem. Missing IDs simply mean "no Vidrift source". */
-type MediaItemExternalIds = { tmdbId?: number | string; anilistId?: number | string };
+type MediaItemExternalIds = { tmdbId?: number | string; imdbId?: string; anilistId?: number | string };
 
 export function buildVidriftEmbedUrl(req: VidriftMediaRequest): string | null {
   if (req.kind === 'movie') {
@@ -1748,18 +1951,218 @@ function getVidriftSource(item: MediaItem, season: number, episode: number): Str
   };
 }
 
+// Built-in sources (Vidrift, VidSrc) are listed ahead of the saved ones. The name is historical: every caller
+// that needs "all embed sources for this episode" goes through here.
 async function getEmbedStreamsWithVidrift(
   item: MediaItem,
   season: number,
   episode: number
 ): Promise<StreamingSource[]> {
-  const streams = await getEmbedStreams(item, season, episode);
-  const vidrift = getVidriftSource(item, season, episode);
+  // VidSrc's availability check runs alongside the normal lookup and is capped by its own short timeout.
+  const [streams, vidsrc] = await Promise.all([
+    getEmbedStreams(item, season, episode),
+    getVidsrcSource(item, season, episode).catch(() => null)
+  ]);
   const bare = (u: string) => u.split('?')[0];
-  if (!vidrift || streams.some((s) => bare(s.magnetOrURL) === bare(vidrift.magnetOrURL))) {
-    return streams;
+  const extras = [getVidriftSource(item, season, episode), vidsrc].filter(
+    (src): src is StreamingSource => src !== null
+  );
+  if (extras.length === 0) return streams;
+  // A built-in source wins over a same-URL entry from the default/saved list: it carries the resume position,
+  // ds_lang (VidSrc) and fs=parent (Vidrift), which the plain template entry lacks.
+  const extraUrls = new Set(extras.map((e) => bare(e.magnetOrURL)));
+  return [...extras, ...streams.filter((s) => !extraUrls.has(bare(s.magnetOrURL)))];
+}
+
+// ---------------------------------------------------------------------------
+// VidSrc embed support (https://vidsrc.sh/vidsrc/docs/)
+// ---------------------------------------------------------------------------
+
+const VIDSRC_BASE = 'https://vidsrc.sh';
+// Not plain "VidSrc", so it can never collide with a source of that name the user saved themselves.
+const VIDSRC_SOURCE_NAME = 'VidSrc.sh';
+// All VidSrc mirrors serve identical content. Add a mirror origin here to have Pearl treat it as VidSrc. The C# host
+// already trusts any host whose first label starts with "vidsrc", and a custom domain is trusted through the
+// active-embed-host sync (SET_AD_SHIELD), so no host change is needed for either.
+const VIDSRC_ORIGINS = [VIDSRC_BASE];
+const VIDSRC_AVAILABILITY_TIMEOUT_MS = 2500;
+const VIDSRC_AVAILABILITY_TTL_MS = 5 * 60 * 1000; // the info endpoint is cached ~5 min server-side
+const VIDSRC_UNKNOWN_TTL_MS = 30 * 1000;
+// Same threshold as storage.ts RESET_TICK_SECONDS: a player that is (re)starting reports ~0-2s.
+const VIDSRC_MIN_PROGRESS_SECONDS = 2;
+const VIDSRC_RESUME_TAIL_SECONDS = 15; // this close to the end, start over instead of resuming
+let vidsrcAdvanceKey = ''; // episode a 'completed' auto-advance was already started for (completed can repeat)
+let embedEpisodeConfirmed = false; // true once the embed has reported the S/E Pearl opened it on (see syncInPlayerEpisode)
+
+function isVidsrcStream(stream: StreamingSource | null): boolean {
+  if (!stream) return false;
+  try {
+    return VIDSRC_ORIGINS.includes(new URL(stream.magnetOrURL).origin);
+  } catch {
+    return false;
   }
-  return [vidrift, ...streams];
+}
+
+export type VidsrcMediaRequest =
+  | { kind: 'movie'; tmdbId?: string | number; imdbId?: string }
+  | { kind: 'tv'; tmdbId?: string | number; imdbId?: string; season: number; episode: number };
+
+export interface VidsrcEmbedOptions {
+  /** Resume position in seconds. Omitted when <= 0. */
+  startAt?: number;
+  /** Default subtitle language: an ISO code, or a comma-separated priority list of up to 3 ("en,fr"). */
+  dsLang?: string;
+  /** TV only. Lets the player auto-play the next episode itself. Off by default: Pearl advances episodes itself. */
+  autonext?: boolean;
+  base?: string;
+}
+
+/** TMDB (numeric) is preferred, an IMDb id (tt...) is the fallback. Null when neither is usable. */
+function pickVidsrcId(req: VidsrcMediaRequest): string | null {
+  const tmdb = String(req.tmdbId ?? '').trim();
+  if (/^\d+$/.test(tmdb)) return tmdb;
+  const imdb = String(req.imdbId ?? '').trim().toLowerCase();
+  return /^tt\d+$/.test(imdb) ? imdb : null;
+}
+
+function normalizeVidsrcLang(value: string | undefined): string {
+  return (value ?? '')
+    .split(',')
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => /^[a-z]{2,3}$/.test(part))
+    .slice(0, 3)
+    .join(',');
+}
+
+export function buildVidsrcEmbedUrl(req: VidsrcMediaRequest, options: VidsrcEmbedOptions = {}): string | null {
+  const id = pickVidsrcId(req);
+  if (!id) return null;
+
+  const path =
+    req.kind === 'movie'
+      ? `/embed/movie/${id}`
+      : `/embed/tv/${id}/${Math.max(1, Math.floor(req.season || 1))}/${Math.max(1, Math.floor(req.episode || 1))}`;
+  const url = new URL(path, options.base ?? VIDSRC_BASE);
+
+  const startAt = Math.floor(options.startAt ?? 0);
+  if (startAt > 0) url.searchParams.set('startAt', String(startAt));
+
+  const lang = normalizeVidsrcLang(options.dsLang);
+  if (lang) url.searchParams.set('ds_lang', lang);
+
+  if (options.autonext && req.kind === 'tv') url.searchParams.set('autonext', '1');
+  return url.toString();
+}
+
+export type VidsrcAvailability = 'available' | 'missing' | 'unknown';
+const vidsrcAvailabilityCache = new Map<string, { value: VidsrcAvailability; until: number }>();
+
+/**
+ * Optional availability check against /info/movie/{id}.json or /info/tv/{id}/{season}/{episode}.json.
+ * Only a definite 404 says "missing". A timeout, network error, CORS/CSP block or any other status is 'unknown',
+ * and the caller then loads the embed directly.
+ */
+export async function checkVidsrcAvailability(
+  req: VidsrcMediaRequest,
+  timeoutMs: number = VIDSRC_AVAILABILITY_TIMEOUT_MS
+): Promise<VidsrcAvailability> {
+  const id = pickVidsrcId(req);
+  if (!id) return 'missing';
+
+  const path =
+    req.kind === 'movie'
+      ? `/info/movie/${id}.json`
+      : `/info/tv/${id}/${Math.max(1, Math.floor(req.season || 1))}/${Math.max(1, Math.floor(req.episode || 1))}.json`;
+
+  const cached = vidsrcAvailabilityCache.get(path);
+  if (cached && cached.until > Date.now()) return cached.value;
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  let value: VidsrcAvailability = 'unknown';
+  try {
+    const res = await fetch(`${VIDSRC_BASE}${path}`, { signal: controller.signal, cache: 'no-store' });
+    value = res.ok ? 'available' : res.status === 404 ? 'missing' : 'unknown';
+  } catch {
+    value = 'unknown';
+  } finally {
+    window.clearTimeout(timer);
+  }
+
+  vidsrcAvailabilityCache.set(path, {
+    value,
+    until: Date.now() + (value === 'unknown' ? VIDSRC_UNKNOWN_TTL_MS : VIDSRC_AVAILABILITY_TTL_MS)
+  });
+  return value;
+}
+
+/** Saved position to resume from, or 0 to start at the beginning (nothing real saved, finished, or near the end). */
+function vidsrcResumeSeconds(item: MediaItem, season: number, episode: number): number {
+  const ep = getWatchHistoryEntry(item.id)?.episodes?.[episodeProgressKey(season, episode)];
+  if (!ep || ep.completed) return 0;
+  const seconds = Math.floor(Number(ep.secondsWatched) || 0);
+  if (seconds <= VIDSRC_MIN_PROGRESS_SECONDS) return 0; // the 2s "started" mark is not progress
+  const duration = Number(ep.durationSeconds) || 0;
+  if (duration > 0 && seconds >= duration - VIDSRC_RESUME_TAIL_SECONDS) return 0;
+  return seconds;
+}
+
+/**
+ * Nothing in the catalog layer sets tmdbId / imdbId on a MediaItem, so those fields are normally empty and the
+ * ids live in item.id ("tmdb-movie-123", "tmdb-tv-456", or a bare "tt0123456"). Explicit fields win when present.
+ */
+function resolveVidsrcExternalIds(item: MediaItem): { tmdbId?: string; imdbId?: string } {
+  const ids = item as MediaItem & MediaItemExternalIds;
+  const fromId = item.id.match(/^tmdb-(?:(?:movie|tv)-)?(\d+)$/);
+  const imdbFromId = /^tt\d+$/i.test(item.id) ? item.id : undefined;
+  return {
+    tmdbId: ids.tmdbId !== undefined && ids.tmdbId !== '' ? String(ids.tmdbId) : fromId?.[1],
+    imdbId: ids.imdbId || imdbFromId
+  };
+}
+
+async function getVidsrcSource(item: MediaItem, season: number, episode: number): Promise<StreamingSource | null> {
+  const ids = resolveVidsrcExternalIds(item);
+  let req: VidsrcMediaRequest;
+  if (item.category === 'movie') {
+    req = { kind: 'movie', tmdbId: ids.tmdbId, imdbId: ids.imdbId };
+  } else if (item.category === 'tv') {
+    req = { kind: 'tv', tmdbId: ids.tmdbId, imdbId: ids.imdbId, season, episode };
+  } else {
+    return null; // VidSrc has no anime endpoint
+  }
+
+  const url = buildVidsrcEmbedUrl(req, {
+    startAt: vidsrcResumeSeconds(item, season, episode),
+    dsLang: pearlSettings.subtitleLanguage === 'any' ? undefined : pearlSettings.subtitleLanguage
+  });
+  if (!url) return null;
+
+  if ((await checkVidsrcAvailability(req)) === 'missing') return null;
+
+  return {
+    id: `vidsrc:${item.id}:${season}:${episode}`,
+    label: `${VIDSRC_SOURCE_NAME} • Embed`,
+    quality: 'Auto',
+    size: 'Embed',
+    seeders: 0,
+    magnetOrURL: url
+  };
+}
+
+/** Re-applies the latest saved position to a VidSrc URL, so Reload / Next Source resume where playback really was. */
+function withFreshVidsrcResume(stream: StreamingSource): string {
+  const base = currentBaseItem ?? currentPlayItem;
+  if (!base || !isVidsrcStream(stream)) return stream.magnetOrURL;
+  try {
+    const url = new URL(stream.magnetOrURL);
+    const resume = vidsrcResumeSeconds(base, currentPlaySeason, currentPlayEpisode);
+    if (resume > 0) url.searchParams.set('startAt', String(resume));
+    else url.searchParams.delete('startAt');
+    return url.toString();
+  } catch {
+    return stream.magnetOrURL;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1840,6 +2243,222 @@ embedIframe.addEventListener('load', () => {
   sendFullscreenStateToVidrift();
 });
 
+// ---------------------------------------------------------------------------------------------------------------
+// Ad & Tracker Shield. The host (MainWindow) does the blocking and reports each hit as AD_BLOCKED; this section keeps
+// the per-stream log, drives the Green Shield button / popover, and keeps the host's on/off state in sync.
+// It is only ever active during web/embed playback: native LibVLC / torrent playback never shows or counts anything.
+// ---------------------------------------------------------------------------------------------------------------
+
+type ShieldCategory = 'Popup' | 'Ad' | 'Tracker';
+
+interface ShieldHit {
+  domain: string;
+  category: ShieldCategory;
+  count: number;
+  sampleUrl: string;
+  firstAt: number;
+  lastAt: number;
+}
+
+const shieldWrap = document.getElementById('shield-wrap') as HTMLElement;
+const btnShield = document.getElementById('btn-shield') as HTMLButtonElement;
+const shieldCountEl = document.getElementById('shield-count') as HTMLElement;
+const shieldPopover = document.getElementById('shield-popover') as HTMLElement;
+const shieldStatusEl = document.getElementById('shield-status') as HTMLElement;
+const shieldStatStreamEl = document.getElementById('shield-stat-stream') as HTMLElement;
+const shieldStatAllEl = document.getElementById('shield-stat-all') as HTMLElement;
+const shieldCatPopupEl = document.getElementById('shield-cat-popup') as HTMLElement;
+const shieldCatAdEl = document.getElementById('shield-cat-ad') as HTMLElement;
+const shieldCatTrackerEl = document.getElementById('shield-cat-tracker') as HTMLElement;
+const shieldListEl = document.getElementById('shield-list') as HTMLElement;
+const shieldEmptyEl = document.getElementById('shield-empty') as HTMLElement;
+
+const SHIELD_CATEGORY_LABEL: Record<ShieldCategory, string> = { Popup: 'Popup', Ad: 'Ad', Tracker: 'Tracker' };
+const SHIELD_MAX_LIST_ROWS = 500;
+
+// Deduplicated by `category|domain` for the CURRENT stream only; reset whenever a stream starts or switches.
+let shieldHits = new Map<string, ShieldHit>();
+let shieldSessionActive = false;
+let shieldRenderTimer: number | undefined;
+
+/** Host of the embed that is playing right now; the host always allows it (covers custom sources). */
+function getActiveEmbedHost(): string | null {
+  const stream = currentPlayStream;
+  if (playerMode !== 'iframe' || !isEmbedPageStream(stream)) return null;
+  try {
+    return new URL(stream.magnetOrURL).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/** Pushes the saved on/off state (and the active embed host) to the C# host. Safe to call at any time. */
+function syncAdShieldToHost(embedHost: string | null = getActiveEmbedHost()): void {
+  sendToHost({ action: 'SET_AD_SHIELD', enabled: isAdShieldEnabled(), embedHost });
+}
+
+function shieldStreamTotal(): number {
+  let total = 0;
+  for (const hit of shieldHits.values()) total += hit.count;
+  return total;
+}
+
+function shieldCategoryTotal(category: ShieldCategory): number {
+  let total = 0;
+  for (const hit of shieldHits.values()) if (hit.category === category) total += hit.count;
+  return total;
+}
+
+function scheduleShieldRender(): void {
+  if (shieldRenderTimer !== undefined) return;
+  shieldRenderTimer = window.setTimeout(renderShield, 120); // bursts of hits collapse into one repaint
+}
+
+function renderShield(): void {
+  shieldRenderTimer = undefined;
+
+  const enabled = isAdShieldEnabled();
+  const streamTotal = shieldStreamTotal();
+
+  shieldWrap.hidden = !shieldSessionActive;
+  btnShield.classList.toggle('off', !enabled);
+  btnShield.title = enabled
+    ? `Ad & Tracker Shield: ${streamTotal} blocked on this stream`
+    : 'Ad & Tracker Shield is off (turn it on in Settings)';
+  shieldCountEl.hidden = !enabled;
+  shieldCountEl.textContent = streamTotal > 999 ? '999+' : String(streamTotal);
+
+  if (shieldPopover.hidden) return;
+
+  shieldStatusEl.textContent = enabled ? 'Active' : 'Off';
+  shieldStatusEl.classList.toggle('off', !enabled);
+  shieldStatStreamEl.textContent = streamTotal.toLocaleString();
+  shieldStatAllEl.textContent = getTotalBlockedCount().toLocaleString();
+  shieldCatPopupEl.textContent = String(shieldCategoryTotal('Popup'));
+  shieldCatAdEl.textContent = String(shieldCategoryTotal('Ad'));
+  shieldCatTrackerEl.textContent = String(shieldCategoryTotal('Tracker'));
+
+  const hits = [...shieldHits.values()].sort((a, b) => b.lastAt - a.lastAt).slice(0, SHIELD_MAX_LIST_ROWS);
+  const scrollTop = shieldListEl.scrollTop;
+  const rows = hits.map((hit) => {
+    // Everything here is network-supplied, so it is only ever written with textContent (never innerHTML).
+    const li = document.createElement('li');
+    li.className = 'shield-item';
+    li.title = hit.sampleUrl;
+
+    const domain = document.createElement('span');
+    domain.className = 'shield-item-domain';
+    domain.textContent = hit.count > 1 ? `${hit.domain} (\u00d7${hit.count})` : hit.domain;
+
+    const tag = document.createElement('span');
+    tag.className = `shield-tag shield-tag-${hit.category.toLowerCase()}`;
+    tag.textContent = SHIELD_CATEGORY_LABEL[hit.category];
+
+    const url = document.createElement('span');
+    url.className = 'shield-item-url';
+    url.textContent = `${new Date(hit.lastAt).toLocaleTimeString([], { hour12: false })}  ${hit.sampleUrl}`;
+
+    li.append(domain, tag, url);
+    return li;
+  });
+  shieldListEl.replaceChildren(...rows);
+  shieldListEl.scrollTop = scrollTop;
+  shieldEmptyEl.hidden = rows.length > 0;
+}
+
+function openShieldPopover(): void {
+  shieldPopover.hidden = false;
+  btnShield.setAttribute('aria-expanded', 'true');
+  renderShield();
+}
+
+function closeShieldPopover(): void {
+  if (shieldPopover.hidden) return;
+  shieldPopover.hidden = true;
+  btnShield.setAttribute('aria-expanded', 'false');
+}
+
+/** A new embed stream started or switched (next source, next episode, mode change): start counting from zero. */
+function beginShieldSession(): void {
+  shieldHits = new Map();
+  shieldSessionActive = true;
+  closeShieldPopover();
+  syncAdShieldToHost(); // before the iframe navigates, so the host knows which embed host is the active one
+  renderShield();
+}
+
+/** The player closed, or playback moved to a native / torrent stream: hide the shield entirely. */
+function endShieldSession(): void {
+  const wasActive = shieldSessionActive;
+  shieldSessionActive = false;
+  shieldHits = new Map();
+  closeShieldPopover();
+  // No embed is active any more. Passed explicitly because stopPlayback() calls this before it clears currentPlayStream.
+  if (wasActive) syncAdShieldToHost(null);
+  renderShield();
+}
+
+interface AdBlockedMessage {
+  url?: string;
+  domain?: string;
+  category?: string;
+  timestamp?: number;
+}
+
+function recordAdBlocked(msg: AdBlockedMessage): void {
+  // Late hits from a player that has already closed, or from a native stream, are not part of any stream.
+  if (!shieldSessionActive || !isAdShieldEnabled()) return;
+
+  const category: ShieldCategory | null =
+    msg.category === 'Popup' || msg.category === 'Ad' || msg.category === 'Tracker' ? msg.category : null;
+  const url = typeof msg.url === 'string' ? msg.url : '';
+  let domain = typeof msg.domain === 'string' ? msg.domain.trim().toLowerCase() : '';
+  if (!domain && url) {
+    try {
+      domain = new URL(url).hostname.toLowerCase();
+    } catch {
+      // Unparseable URL: nothing to group it under.
+    }
+  }
+  domain = domain.replace(/^www\./, '');
+  if (!category || !domain) return;
+
+  const now = typeof msg.timestamp === 'number' && msg.timestamp > 0 ? msg.timestamp : Date.now();
+  const key = `${category}|${domain}`;
+  const existing = shieldHits.get(key);
+  if (existing) {
+    existing.count += 1;
+    existing.lastAt = now;
+  } else {
+    shieldHits.set(key, { domain, category, count: 1, sampleUrl: url || domain, firstAt: now, lastAt: now });
+  }
+
+  addToTotalBlockedCount(1);
+  scheduleShieldRender();
+}
+
+btnShield.addEventListener('click', () => {
+  if (shieldPopover.hidden) openShieldPopover();
+  else closeShieldPopover();
+});
+
+// Click outside closes it. Clicks inside the (cross-origin) iframe never reach this document, but they do blur the window.
+document.addEventListener('mousedown', (e) => {
+  if (!shieldPopover.hidden && !shieldWrap.contains(e.target as Node)) closeShieldPopover();
+});
+window.addEventListener('blur', closeShieldPopover);
+// Capture phase, so Escape closes the popover first instead of also leaving fullscreen / the player.
+window.addEventListener(
+  'keydown',
+  (e) => {
+    if (e.key === 'Escape' && !shieldPopover.hidden) {
+      closeShieldPopover();
+      e.stopPropagation();
+    }
+  },
+  true
+);
+
 /** Stops any active LibVLC/torrent stream before an embed is shown. */
 function stopNativeStreamForEmbed(): void {
   activePlaybackGeneration += 1;
@@ -1858,7 +2477,7 @@ function loadEmbedStream(stream: StreamingSource): void {
     isEmbedUrl: true,
   });
 
-  embedIframe.src = stream.magnetOrURL;
+  embedIframe.src = withFreshVidsrcResume(stream);
   embedIframe.style.display = 'block';
   armEmbedLoadTimer();
 }
@@ -1901,7 +2520,10 @@ async function switchToNextEmbedSource(): Promise<void> {
   if (token !== embedActionToken || currentPlayStream !== stream) return;
 
   const candidates = sources.filter(isEmbedPageStream);
-  const currentIndex = candidates.findIndex((s) => s.magnetOrURL === stream.magnetOrURL);
+  // Compare without the query string: VidSrc URLs carry a startAt that changes as progress is saved, so an exact
+  // match would miss the current source and "Next Source" could land on the same one again.
+  const bareUrl = (u: string) => u.split('?')[0];
+  const currentIndex = candidates.findIndex((s) => bareUrl(s.magnetOrURL) === bareUrl(stream.magnetOrURL));
   const hasAlternative = candidates.length > 1 || (candidates.length === 1 && currentIndex === -1);
   if (!hasAlternative) {
     hudStats.textContent = 'No other embed sources available.';
@@ -2164,12 +2786,13 @@ btnPrevEp?.addEventListener('click', async () => {
     if (playerMode === 'iframe' && /^https?:\/\//i.test(currentPlayStream.magnetOrURL)) {
       const urlObj = new URL(currentPlayStream.magnetOrURL);
       urlObj.searchParams.set('startAt', '0');
-      embedIframe.src = urlObj.toString();
 
+      // Configure before navigating: sandbox / allow / referrerPolicy are read when the navigation starts.
       configureEmbedIframe(embedIframe, {
         sandbox: resolveEmbedSandboxForStream(currentPlayStream),
         isEmbedUrl: true,
       });
+      embedIframe.src = urlObj.toString();
     } else {
       sendToHost({ action: 'SEEK_STREAM', position: 0 });
     }
@@ -2183,6 +2806,171 @@ btnPrevEp?.addEventListener('click', async () => {
   stopPlayback({ keepItemContext: true });
   await navigateToEpisode(prevTarget.season, prevTarget.episode);
 });
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatInlineMarkdown(text: string): string {
+  // Escape HTML first to prevent XSS, then apply inline formatting
+  let out = escapeHtml(text);
+  out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '<em>$1</em>');
+  return out;
+}
+
+function formatReleaseNotesHtml(rawNotes: string): string {
+  if (!rawNotes || !rawNotes.trim()) {
+    return '<p class="rn-empty">No release notes provided.</p>';
+  }
+
+  // Strip trailing "## 📦 Installation" section (and anything after it)
+  let cleaned = rawNotes.replace(/\r\n/g, '\n');
+  const installIdx = cleaned.search(/^#{1,3}\s*📦\s*Installation\b/im);
+  if (installIdx !== -1) {
+    cleaned = cleaned.slice(0, installIdx).trimEnd();
+  }
+
+  const lines = cleaned.split('\n');
+  const html: string[] = [];
+  let inList = false;
+  let inSubList = false;
+  let calloutType: 'important' | 'caution' | null = null;
+  let calloutLines: string[] = [];
+
+  const closeLists = () => {
+    if (inSubList) {
+      html.push('</ul></li>');
+      inSubList = false;
+    } else if (inList) {
+      html.push('</li>');
+    }
+    if (inList) {
+      html.push('</ul>');
+      inList = false;
+    }
+  };
+
+  const flushCallout = () => {
+    if (!calloutType) return;
+    const label = calloutType === 'caution' ? 'Caution' : 'Important';
+    const body = calloutLines
+      .map((l) => formatInlineMarkdown(l))
+      .filter(Boolean)
+      .join('<br>');
+    html.push(
+      `<div class="rn-callout rn-callout-${calloutType}">` +
+        `<div class="rn-callout-title">${label}</div>` +
+        `<div class="rn-callout-body">${body}</div>` +
+      `</div>`
+    );
+    calloutType = null;
+    calloutLines = [];
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+
+    // Handle blockquote callouts (> [!IMPORTANT] / > [!CAUTION])
+    if (trimmed.startsWith('>')) {
+      closeLists();
+      const content = trimmed.replace(/^>\s?/, '');
+      if (/^\[!IMPORTANT\]/i.test(content)) {
+        flushCallout();
+        calloutType = 'important';
+        const rest = content.replace(/^\[!IMPORTANT\]\s*/i, '');
+        if (rest) calloutLines.push(rest);
+        continue;
+      }
+      if (/^\[!CAUTION\]/i.test(content)) {
+        flushCallout();
+        calloutType = 'caution';
+        const rest = content.replace(/^\[!CAUTION\]\s*/i, '');
+        if (rest) calloutLines.push(rest);
+        continue;
+      }
+      if (calloutType) {
+        if (content) calloutLines.push(content);
+        continue;
+      }
+      // Plain blockquote fallback
+      html.push(`<blockquote class="rn-quote">${formatInlineMarkdown(content)}</blockquote>`);
+      continue;
+    }
+
+    flushCallout();
+
+    // Blank line
+    if (!trimmed) {
+      closeLists();
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^---+$/.test(trimmed)) {
+      closeLists();
+      html.push('<hr class="rn-divider">');
+      continue;
+    }
+
+    // Headings (# and ##)
+    const hMatch = trimmed.match(/^(#{1,3})\s+(.*)$/);
+    if (hMatch) {
+      closeLists();
+      const level = hMatch[1].length;
+      const cls = level === 1 ? 'rn-h1' : 'rn-h2';
+      html.push(`<h${Math.min(level + 2, 4)} class="${cls}">${formatInlineMarkdown(hMatch[2])}</h${Math.min(level + 2, 4)}>`);
+      continue;
+    }
+
+    // Bullet / nested bullet (* or -)
+    const bulletMatch = rawLine.match(/^(\s*)[*-]\s+(.*)$/);
+    if (bulletMatch) {
+      const indent = bulletMatch[1].length;
+      const itemHtml = formatInlineMarkdown(bulletMatch[2]);
+
+      if (indent >= 2) {
+        if (!inList) {
+          html.push('<ul class="rn-list"><li>');
+          inList = true;
+        }
+        if (!inSubList) {
+          html.push('<ul class="rn-sublist">');
+          inSubList = true;
+        }
+        html.push(`<li>${itemHtml}</li>`);
+      } else {
+        if (inSubList) {
+          html.push('</ul></li>');
+          inSubList = false;
+        } else if (inList) {
+          html.push('</li>');
+        }
+        if (!inList) {
+          html.push('<ul class="rn-list">');
+          inList = true;
+        }
+        html.push(`<li>${itemHtml}`);
+      }
+      continue;
+    }
+
+    // Regular paragraph
+    closeLists();
+    html.push(`<p class="rn-p">${formatInlineMarkdown(trimmed)}</p>`);
+  }
+
+  flushCallout();
+  closeLists();
+
+  return html.join('\n');
+}
 
 function updateModeButton(stream: StreamingSource) {
   const isHttp = /^https?:\/\//i.test(stream.magnetOrURL);
@@ -2270,6 +3058,8 @@ function startPlayback(
   embedFallbackElapsedMs = 0;
   embedFallbackBaseSeconds = 0;
   embedReportedPosition = false;
+  vidsrcAdvanceKey = '';
+  embedEpisodeConfirmed = false;
 
   if (context?.seasonEpisodesMap) {
     seasonEpisodesMap = context.seasonEpisodesMap;
@@ -2304,6 +3094,7 @@ function startPlayback(
   updateEmbedRecoveryControls();
 
   detailModal.close();
+  closeDetailView();
   document.body.classList.add('playing-mode');
   playerOverlay.classList.remove('hidden');
   hudTitle.textContent = `${item.title} (${stream.quality})`;
@@ -2317,6 +3108,10 @@ function startPlayback(
     stopNativeStreamForEmbed();
     document.body.classList.add('iframe-mode');
     hudStats.textContent = 'IFrame Mode (Chromium)';
+
+    // Only real embed pages get the shield; a local hls.js player has no third parties to block.
+    if (isEmbedPageStream(stream)) beginShieldSession();
+    else endShieldSession();
 
     if (isDirectMedia) {
       const hlsCdn = 'https://jsdelivr.net' + '/npm/hls.js@latest';
@@ -2370,6 +3165,7 @@ function startPlayback(
   embedActionToken += 1;
   clearEmbedLoadTimer();
   document.body.classList.remove('iframe-mode');
+  endShieldSession(); // native LibVLC / torrent playback: no shield, nothing counted
   embedIframe.removeAttribute('srcdoc');
   embedIframe.src = 'about:blank';
   embedIframe.style.display = 'none';
@@ -2423,6 +3219,7 @@ function stopPlayback(options?: { keepItemContext?: boolean }) {
   embedActionToken += 1;
   clearEmbedLoadTimer();
   setEmbedRecoveryVisible(false);
+  endShieldSession();
 
   embedIframe.removeAttribute('srcdoc');
   embedIframe.src = 'about:blank';
@@ -2463,6 +3260,7 @@ function isHudSuppressedByFullscreen(): boolean {
 
 function syncHudWithFullscreen(): void {
   if (isHudSuppressedByFullscreen()) {
+    closeShieldPopover();
     playerOverlay.classList.remove('visible');
     playerOverlay.style.display = 'none';
     return;
@@ -2720,6 +3518,160 @@ document.addEventListener('fullscreenchange', () => {
   applyFullscreenState(Boolean(document.fullscreenElement));
 });
 
+// Season/episode an embed says it is playing. VidSrc sends data.player_info.{season,episode}; the other fields are a
+// lenient fallback for embeds (VidLink / VidRift) that put season/episode beside their event data instead.
+function readEmbedReportedEpisode(msg: any): { season: number; episode: number } | null {
+  if (!msg || typeof msg !== 'object') return null;
+  const inner = msg.data && typeof msg.data === 'object' ? msg.data : null;
+  const payload = inner ?? msg;
+  const info = payload.player_info ?? payload.info ?? payload;
+  const season = Math.floor(Number(info?.season));
+  const episode = Math.floor(Number(info?.episode));
+  return season > 0 && episode > 0 ? { season, episode } : null;
+}
+
+// An embed can advance to the next episode on its own, without Pearl navigating. When that happens, move Pearl's
+// active season/episode, top bar and watch-history target to the new episode, so later progress ticks are saved
+// against it. Returns true only when the message is a stale event that must be dropped; false lets it continue
+// through the normal handlers (which, after a switch, now save it against the new episode).
+function syncInPlayerEpisode(event: MessageEvent, msg: any): boolean {
+  if (playerMode !== 'iframe' || !currentPlayItem || event.source !== embedIframe.contentWindow) return false;
+  const base = currentBaseItem ?? currentPlayItem;
+  if (base.category !== 'tv' && base.category !== 'anime') return false;
+
+  const reported = readEmbedReportedEpisode(msg);
+  if (!reported) return false;
+
+  if (reported.season === currentPlaySeason && reported.episode === currentPlayEpisode) {
+    embedEpisodeConfirmed = true;
+    return false;
+  }
+
+  // The iframe window survives a Pearl-driven episode switch, so until the embed has reported the episode Pearl
+  // opened, a different S/E is a late event from the episode that was just replaced, not an internal advance.
+  if (!embedEpisodeConfirmed) return true;
+
+  // Flush the episode being left while the active S/E still point at it.
+  saveWatchProgress(true);
+
+  const { season, episode } = reported;
+  currentPlaySeason = season;
+  currentPlayEpisode = episode;
+  currentPlaybackSeconds = 0;
+  lastKnownPlaybackSeconds = 0;
+  lastProgressSaveAt = 0;
+  allowProgressReset = false;
+  currentDurationSeconds = undefined;
+  embedFallbackElapsedMs = 0;
+  vidsrcAdvanceKey = '';
+  {
+    const saved = Number(
+      getWatchHistoryEntry(base.id)?.episodes?.[episodeProgressKey(season, episode)]?.secondsWatched ?? 0
+    );
+    embedFallbackBaseSeconds = saved > HISTORY_START_MARK_SECONDS ? saved : 0;
+  }
+
+  // Top player bar: same title format navigateToEpisode / the stream list use.
+  currentPlayItem = {
+    ...base,
+    title:
+      base.category === 'tv'
+        ? `${base.title} • S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`
+        : `${base.title} • Ep ${episode}`
+  };
+  if (currentPlayStream) hudTitle.textContent = `${currentPlayItem.title} (${currentPlayStream.quality})`;
+  timelineProgress.style.width = '0%';
+  timeDisplay.textContent = '00:00 / 00:00';
+
+  // Same "started" mark as a normal episode start (2s mark, or a bump of existing progress without lowering it).
+  recordPlaybackStartInHistory(base, season, episode);
+  updateEpisodeNavButtons();
+  return false;
+}
+
+// VidSrc PLAYER_EVENT: { type: 'PLAYER_EVENT', data: { player_info, player_status, player_progress, player_duration } }.
+// Returns true when the message has that shape (handled or deliberately ignored), so the generic parser never sees it.
+function handleVidsrcPlayerEvent(event: MessageEvent, msg: any): boolean {
+  if (!msg || typeof msg !== 'object' || msg.type !== 'PLAYER_EVENT') return false;
+  const data = msg.data;
+  if (!data || typeof data !== 'object' || typeof data.player_status !== 'string') return false;
+
+  // Only the iframe Pearl is showing may write watch history.
+  if (playerMode !== 'iframe' || !currentPlayItem || event.source !== embedIframe.contentWindow) return true;
+
+  // The iframe window object survives an episode switch, so a late event from the episode that was just replaced
+  // must not be saved against the new one. Movies carry no season/episode and skip this check.
+  const evSeason = Number(data.player_info?.season);
+  const evEpisode = Number(data.player_info?.episode);
+  if (
+    evSeason > 0 && evEpisode > 0 &&
+    (evSeason !== currentPlaySeason || evEpisode !== currentPlayEpisode)
+  ) {
+    return true;
+  }
+
+  const status = data.player_status.toLowerCase();
+  const progress = Number(data.player_progress);
+  const duration = Number(data.player_duration);
+  const durationSeconds = Number.isFinite(duration) && duration > 0 ? duration : undefined;
+
+  if (status === 'completed') {
+    handleVidsrcCompleted(Number.isFinite(progress) ? progress : 0, durationSeconds);
+    return true;
+  }
+
+  if (status !== 'playing' && status !== 'paused' && status !== 'seeked') return true;
+  // Short-open / restart ticks (<= 2s) are never saved, so they cannot overwrite real progress.
+  if (!Number.isFinite(progress) || progress <= VIDSRC_MIN_PROGRESS_SECONDS) return true;
+
+  embedReportedPosition = true; // real positions now arrive: the time-open fallback turns off
+  // 'playing' also fires every ~5s as the periodic tick; pause / seek are saved immediately.
+  handlePlayerProgressUpdate(progress, durationSeconds, status !== 'playing');
+  return true;
+}
+
+function handleVidsrcCompleted(progressSeconds: number, durationSeconds?: number): void {
+  const target = currentBaseItem ?? currentPlayItem;
+  if (!target) return;
+
+  // A "completed" that arrives with no real playback behind it (a player erroring out right after opening) is not
+  // a finished episode: marking it would also auto-advance past episodes that were never watched.
+  if (Math.max(progressSeconds, lastKnownPlaybackSeconds) <= VIDSRC_MIN_PROGRESS_SECONDS) return;
+
+  embedReportedPosition = true;
+  if (durationSeconds) currentDurationSeconds = durationSeconds;
+  const seconds = Math.max(currentDurationSeconds ?? 0, progressSeconds, lastKnownPlaybackSeconds);
+
+  currentPlaybackSeconds = seconds;
+  lastKnownPlaybackSeconds = seconds;
+  if (pearlSettings.recordWatchHistory) {
+    const epTitle = getSeasonEpisodesList(currentPlaySeason).find((e) => e.episode === currentPlayEpisode)?.title;
+    lastProgressSaveAt = Date.now();
+    recordWatchProgress(target, currentPlaySeason, currentPlayEpisode, seconds, currentDurationSeconds, epTitle, {
+      completed: true
+    });
+  }
+  updateEpisodeNavButtons();
+  advanceAfterVidsrcCompleted(target);
+}
+
+function advanceAfterVidsrcCompleted(base: MediaItem): void {
+  if (base.category !== 'tv' || !isVidsrcStream(currentPlayStream)) return;
+  const next = getAdjacentEpisode('next');
+  if (!next) return;
+
+  const key = `${base.id}:${currentPlaySeason}:${currentPlayEpisode}`;
+  if (vidsrcAdvanceKey === key) return;
+  vidsrcAdvanceKey = key;
+
+  // Deliberately no stopPlayback(): it ends the Green Shield session (wiping its log) while the next stream is still
+  // being looked up. startPlayback() begins a fresh shield session once the new stream actually starts.
+  navigateToEpisode(next.season, next.episode).catch((err) => {
+    vidsrcAdvanceKey = '';
+    console.error('VidSrc auto-advance failed:', err);
+  });
+}
+
 // 'pause' = save now (pause / ended / unpaused), 'tick' = periodic position, 'other' = ignore.
 // Vidrift's periodic tick is 'vidrift:progress' (-> 'vidriftprogress'), so it must be recognised by name:
 // it is not called 'timeupdate'.
@@ -2742,6 +3694,8 @@ window.addEventListener('message', (event: MessageEvent) => {
   } catch { /* ignore */ }
 
   if (handleVidriftFullscreenMessage(event, msg)) return;
+  if (syncInPlayerEpisode(event, msg)) return;
+  if (handleVidsrcPlayerEvent(event, msg)) return;
 
   const parsed = parsePlayerEventMessage(msg);
   if (!parsed) return;
@@ -2775,6 +3729,11 @@ window.addEventListener('pagehide', () => saveWatchProgress(true));
     data.type === 'PLAYBACK_STOPPED'
   ) {
     handlePlaybackStatusMessage(data as PlaybackStatusMessage);
+    return;
+  }
+
+  if (data.type === 'AD_BLOCKED') {
+    recordAdBlocked(data as AdBlockedMessage);
     return;
   }
 
@@ -2904,8 +3863,11 @@ document.getElementById('btn-test-stream')?.addEventListener('click', () => {
 });
 
 function resolveEmbedSandboxForStream(stream: StreamingSource): string | false | undefined {
+  // Like Vidrift: a vidsrc.sh player is never sandboxed, whatever it is called or whatever a saved entry says.
+  if (isVidsrcStream(stream)) return false;
   const sourceName = stream.label.split(' • ')[0]?.trim();
   if (!sourceName) return undefined;
+  if (sourceName === VIDSRC_SOURCE_NAME) return false;
   const matched = getSavedSources().find((s: any) => s?.name === sourceName) as
     | { sandbox?: string | false }
     | undefined;
@@ -3167,6 +4129,7 @@ async function loadTrendingCatalogs(): Promise<boolean> {
 }
 
 async function init() {
+  syncAdShieldToHost(); // the host starts with the shield off until it hears the saved setting
   sendToHost({ action: 'CHECK_UPDATE' });
 
   const cached = readCatalogCache();

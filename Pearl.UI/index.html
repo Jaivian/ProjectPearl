@@ -15,7 +15,8 @@
         </div>
 
         <nav class="nav-tabs" id="category-tabs">
-          <button class="tab active" data-category="all">Discover</button>
+          <button class="tab active" data-category="home">Home</button>
+          <button class="tab" data-category="all">Discover</button>
           <button class="tab" data-category="movie">Movies</button>
           <button class="tab" data-category="tv">TV Shows</button>
           <button class="tab" data-category="anime">Anime</button>
@@ -30,7 +31,7 @@
         <div class="search-box">
           <button id="btn-updates" class="tab update-btn" style="border: 1px solid var(--border);" title="Check for Updates">
             <span>Updates</span>
-            <span id="update-version-badge" class="version-badge">v1.0.4</span>
+            <span id="update-version-badge" class="version-badge">v1.0.5</span>
             <span id="update-dot" class="update-dot hidden" aria-hidden="true"></span>
           </button>
           <button id="btn-sources" class="tab" style="border: 1px solid var(--border);">⚙ Sources</button>
@@ -48,7 +49,15 @@
       </main>
     </div>
 
-    <!-- Glassmorphism Detail & Stream Modal -->
+    <!-- Full-viewport Detail Page (movie / show / anime). Swaps with #app-shell; one page scroll, sticky Back bar. -->
+    <section id="detail-view" class="detail-view" aria-label="Details" hidden>
+      <div class="detail-topbar">
+        <button id="detail-back-btn" type="button" class="hud-btn detail-back-btn">← Back</button>
+      </div>
+      <div id="detail-body" class="detail-body"></div>
+    </section>
+
+    <!-- Small Glassmorphism Dialog (Updates, Sources, VPN notice) -->
     <dialog id="detail-modal" class="glass-modal">
       <div class="modal-content" id="modal-body"></div>
     </dialog>
@@ -72,6 +81,59 @@
           <button id="btn-player-mode" class="hud-btn" title="Switch between Native LibVLC and IFrame Mode">
             Mode: Native
           </button>
+          <!-- Ad & Tracker Shield: only visible during web/embed playback (toggled from main.ts) -->
+          <div id="shield-wrap" class="shield-wrap" hidden>
+            <button
+              id="btn-shield"
+              type="button"
+              class="hud-btn shield-btn"
+              title="Ad &amp; Tracker Shield"
+              aria-haspopup="dialog"
+              aria-expanded="false"
+              aria-controls="shield-popover"
+            >
+              <svg class="shield-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <path
+                  d="M12 2.2 4 5.4v6c0 4.9 3.3 9.4 8 10.4 4.7-1 8-5.5 8-10.4v-6L12 2.2Z"
+                  fill="currentColor"
+                  opacity="0.22"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linejoin="round"
+                />
+                <path d="m8.6 12.2 2.4 2.4 4.6-4.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span id="shield-count" class="shield-count">0</span>
+            </button>
+
+            <div id="shield-popover" class="shield-popover" role="dialog" aria-label="Ad and Tracker Shield" hidden>
+              <div class="shield-pop-head">
+                <span class="shield-pop-title">Ad &amp; Tracker Shield</span>
+                <span id="shield-status" class="shield-status">Active</span>
+              </div>
+
+              <div class="shield-totals">
+                <div class="shield-total">
+                  <span id="shield-stat-stream" class="shield-total-value">0</span>
+                  <span class="shield-total-label">This Stream</span>
+                </div>
+                <div class="shield-total">
+                  <span id="shield-stat-all" class="shield-total-value">0</span>
+                  <span class="shield-total-label">All-Time Blocked</span>
+                </div>
+              </div>
+
+              <div class="shield-cats">
+                <span class="shield-cat"><b id="shield-cat-popup">0</b> Popups</span>
+                <span class="shield-cat"><b id="shield-cat-ad">0</b> Ads</span>
+                <span class="shield-cat"><b id="shield-cat-tracker">0</b> Trackers</span>
+              </div>
+
+              <div class="shield-list-title">Blocked on this stream</div>
+              <ul id="shield-list" class="shield-list"></ul>
+              <p id="shield-empty" class="shield-empty">Nothing blocked yet. Ads, trackers and popups are stopped automatically.</p>
+            </div>
+          </div>
         </div>
         <div class="hud-title-group">
           <h2 id="hud-title">Title</h2>

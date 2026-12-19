@@ -194,11 +194,54 @@ export interface SourceTemplate {
   name: string;
   movieTemplate: string;
   tvTemplate: string;
+  sandbox?: string | false;
+}
+
+// vidsrc.cc was replaced by vidsrc.sh (https://vidsrc.sh/vidsrc/docs/). Saved sources win over DEFAULT_EMBED_SOURCES
+// whenever any exist, so a stale vidsrc.cc entry both plays nothing and hides the built-in VidSrc. It is rewritten on read.
+const LEGACY_VIDSRC_RE = /^https?:\/\/(?:[\w-]+\.)*vidsrc\.cc(?:[:/?#]|$)/i;
+const VIDSRC_SH_RE = /^https?:\/\/vidsrc\.sh\//i;
+
+function isLegacyVidsrcSource(s: any): boolean {
+  return (
+    !!s &&
+    [s.movieTemplate, s.tvTemplate].some((t) => typeof t === 'string' && LEGACY_VIDSRC_RE.test(t.trim()))
+  );
+}
+
+function migrateSavedSources(list: SourceTemplate[]): { list: SourceTemplate[]; changed: boolean } {
+  if (!list.some(isLegacyVidsrcSource)) return { list, changed: false };
+
+  // Only legacy entries were saved: drop them, so DEFAULT_EMBED_SOURCES (which already has VidSrc) apply again.
+  if (list.every(isLegacyVidsrcSource)) return { list: [], changed: true };
+
+  // Mixed list: swap the first legacy entry for the vidsrc.sh one (unless the user already saved one) and drop the rest.
+  const modern = DEFAULT_EMBED_SOURCES.find((d) => d.name === 'VidSrc');
+  let needsModern = !!modern && !list.some((s) => !isLegacyVidsrcSource(s) && VIDSRC_SH_RE.test(String(s?.movieTemplate ?? '')));
+  const out: SourceTemplate[] = [];
+  for (const s of list) {
+    if (!isLegacyVidsrcSource(s)) {
+      out.push(s);
+    } else if (needsModern && modern) {
+      out.push({ ...modern });
+      needsModern = false;
+    }
+  }
+  return { list: out, changed: true };
 }
 
 export function getSavedSources(): SourceTemplate[] {
   try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    const { list, changed } = migrateSavedSources(Array.isArray(parsed) ? parsed : []);
+    if (changed) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+      } catch {
+        // storage not writable: the migrated list is still returned for this session
+      }
+    }
+    return list;
   } catch {
     return [];
   }
@@ -254,10 +297,12 @@ const DEFAULT_EMBED_SOURCES: EmbedSourceTemplate[] = [
     sandbox: 'allow-scripts allow-same-origin allow-forms allow-presentation',
   },
   {
-    name: 'VidSrc CC',
-    movieTemplate: 'https://vidsrc.cc/v2/embed/movie/{id}',
-    tvTemplate: 'https://vidsrc.cc/v2/embed/tv/{id}/{s}/{e}',
-    sandbox: 'allow-scripts allow-same-origin allow-forms allow-presentation',
+    name: 'VidSrc',
+    // {id}: numeric TMDB id (what Pearl has) or an IMDb tt... id; both are accepted by the embed route.
+    // Optional ?startAt= / ?ds_lang= are added by main.ts (buildVidsrcEmbedUrl / withFreshVidsrcResume) via URL.searchParams.
+    movieTemplate: 'https://vidsrc.sh/embed/movie/{id}',
+    tvTemplate: 'https://vidsrc.sh/embed/tv/{id}/{s}/{e}',
+    sandbox: false, // like VidRift: the player does not run inside a sandboxed iframe
   },
   {
     name: 'AutoEmbed',
@@ -402,7 +447,7 @@ export async function getEmbedStreams(
   // 2. TMDB Movies & TV Shows (tmdb-movie-..., tmdb-tv-...)
   if (!item.id.startsWith('tmdb-')) return [];
 
-  const id = item.id.replace(/^(tmdb-movie-|tmdb-tv-)/, '');
+  const id = item.id.replace(/^tmdb-(?:(?:movie|tv)-)?/, ''); // also accepts a bare "tmdb-123"
 
   return sources.map((src, i) => {
     const rawUrl = item.category === 'movie' ? src.movieTemplate : src.tvTemplate;

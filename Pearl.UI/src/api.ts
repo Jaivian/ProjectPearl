@@ -869,3 +869,101 @@ export async function fetchLiveTV(): Promise<MediaItem[]> {
     }
   });
 }
+
+// ---------- Per-title recommendations (Home > Recommended For You) ----------
+
+/**
+ * Titles similar to one seed, in the provider's rank order (best first), as the same card shape the trending lists use.
+ * tmdb-movie-* / tmdb-tv-* use TMDB /recommendations, anilist-* uses AniList's recommendation list. Anything else,
+ * and any failure, gives [] so one bad seed never breaks the row.
+ */
+export async function fetchSeedRecommendations(item: MediaItem): Promise<MediaItem[]> {
+  const tmdb = item.id.match(/^tmdb-(movie|tv)-(\d+)$/);
+  if (tmdb) {
+    if (!TMDB_API_KEY.trim()) return [];
+    const type = tmdb[1] as 'movie' | 'tv';
+    const cacheKey = `recs:${item.id}`;
+    const cached = getCachedCards(cacheKey);
+    if (cached) return cached;
+
+    return runDeduped(cacheKey, async () => {
+      try {
+        const url = `${TMDB_BASE}/${type}/${tmdb[2]}/recommendations?api_key=${TMDB_API_KEY.trim()}`;
+        const json = await withDeadline(nativeFetchJson(url), CATALOG_TIMEOUT);
+        const items: MediaItem[] = (json?.results || [])
+          .filter((m: any) => m?.id)
+          .map((m: any) => ({
+            id: `tmdb-${type}-${m.id}`,
+            title: type === 'movie' ? m.title : m.name,
+            category: type as MediaCategory,
+            year: Number(String((type === 'movie' ? m.release_date : m.first_air_date) || '').slice(0, 4)) || 2026,
+            rating: m.vote_average ? m.vote_average.toFixed(1) : 'N/A',
+            backdrop: m.backdrop_path ? `${TMDB_IMG}/w1280${m.backdrop_path}` : '',
+            poster: m.poster_path ? `${TMDB_IMG}/w500${m.poster_path}` : '',
+            overview: m.overview || 'No description available.',
+            streams: []
+          }));
+        setCachedCards(cacheKey, items);
+        return items;
+      } catch (err) {
+        console.error('TMDB recommendations failed:', err);
+        return [];
+      }
+    });
+  }
+
+  const anilistId = item.id.startsWith('anilist-') ? Number(item.id.replace(/^anilist-/, '')) : NaN;
+  if (!Number.isFinite(anilistId)) return [];
+
+  const cacheKey = `recs:${item.id}`;
+  const cached = getCachedCards(cacheKey);
+  if (cached) return cached;
+
+  return runDeduped(cacheKey, async () => {
+    const query = `
+      query ($id: Int) {
+        Media(id: $id, type: ANIME) {
+          recommendations(sort: RATING_DESC, perPage: 20) {
+            nodes {
+              mediaRecommendation {
+                id
+                idMal
+                title { english romaji }
+                seasonYear
+                averageScore
+                bannerImage
+                coverImage { extraLarge }
+                description(asHtml: false)
+              }
+            }
+          }
+        }
+      }
+    `;
+
+    try {
+      const json = await withDeadline(nativePostJson(ANILIST_URL, { query, variables: { id: anilistId } }), CATALOG_TIMEOUT);
+      const nodes = json?.data?.Media?.recommendations?.nodes || [];
+      const items: MediaItem[] = nodes
+        .map((n: any) => n?.mediaRecommendation)
+        .filter((a: any) => a?.id)
+        .map((a: any) => ({
+          id: `anilist-${a.id}`,
+          malId: a.idMal || undefined,
+          title: a.title?.english || a.title?.romaji || '',
+          category: 'anime' as MediaCategory,
+          year: a.seasonYear || 2026,
+          rating: a.averageScore ? (a.averageScore / 10).toFixed(1) : 'N/A',
+          backdrop: a.bannerImage || a.coverImage?.extraLarge || '',
+          poster: a.coverImage?.extraLarge || '',
+          overview: (a.description || '').replace(/<[^>]*>?/gm, ''),
+          streams: []
+        }));
+      setCachedCards(cacheKey, items);
+      return items;
+    } catch (err) {
+      console.error('AniList recommendations failed:', err);
+      return [];
+    }
+  });
+}

@@ -37,6 +37,13 @@ public partial class MainWindow : Window
     private Rect _prevBounds; // restore bounds (DIPs) saved when entering fullscreen
     private bool _prevTopmost;
     private bool _elementDrivenFullscreen; // fullscreen was started by a page element (iframe/video), not Pearl's own button
+
+    // Ad & Tracker Shield (web/embed playback only). Off until the web UI syncs its saved setting (SET_AD_SHIELD), so a
+    // missing sync can never block anything.
+    private volatile bool _adShieldEnabled;
+    private bool _adShieldFilterActive;
+    private volatile string? _adShieldEmbedHost;   // host of the embed currently playing (always allowed)
+    private volatile string? _adShieldEmbedDomain; // its registrable domain (its subdomains are always allowed)
     private static readonly HttpClient _vidlinkHttp = new();
 
     private HttpListener? _vidlinkListener;
@@ -256,6 +263,144 @@ public partial class MainWindow : Window
         WebUI.CoreWebView2?.PostWebMessageAsJson(json);
     }
 
+    // ---------------------------------------------------------------------------------------------------------------
+    // Ad & Tracker Shield. Scope: web/embed playback. Native LibVLC / torrent playback never touches WebView2's network
+    // stack, and everything first-party, every embed player, metadata API and media/caption asset is allow-listed in
+    // AdShield.Classify, so blocking can only ever hit third-party ad / tracker hosts.
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private void ApplyAdShieldFilter()
+    {
+        var core = WebUI.CoreWebView2;
+        if (core == null) return;
+
+        // The filter is only registered while the shield is on, so a disabled shield adds zero per-request overhead.
+        if (_adShieldEnabled && !_adShieldFilterActive)
+        {
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+            _adShieldFilterActive = true;
+        }
+        else if (!_adShieldEnabled && _adShieldFilterActive)
+        {
+            core.RemoveWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+            _adShieldFilterActive = false;
+        }
+    }
+
+    private void HandleSetAdShield(JsonElement root)
+    {
+        if (root.TryGetProperty("enabled", out var enabledProp) &&
+            (enabledProp.ValueKind == JsonValueKind.True || enabledProp.ValueKind == JsonValueKind.False))
+        {
+            _adShieldEnabled = enabledProp.GetBoolean();
+        }
+
+        if (root.TryGetProperty("embedHost", out var hostProp))
+        {
+            var host = hostProp.ValueKind == JsonValueKind.String ? hostProp.GetString()?.Trim().ToLowerInvariant() : null;
+            if (string.IsNullOrEmpty(host))
+            {
+                _adShieldEmbedHost = null;
+                _adShieldEmbedDomain = null;
+            }
+            else
+            {
+                _adShieldEmbedHost = host;
+                _adShieldEmbedDomain = AdShield.RegistrableDomain(host);
+            }
+        }
+
+        ApplyAdShieldFilter();
+    }
+
+    private void PostAdBlocked(string url, string domain, string category)
+    {
+        try
+        {
+            if (url.Length > 400) url = url.Substring(0, 400);
+            var json = JsonSerializer.Serialize(new
+            {
+                type = "AD_BLOCKED",
+                url,
+                domain,
+                category,
+                timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            });
+
+            if (Dispatcher.CheckAccess()) WebUI.CoreWebView2?.PostWebMessageAsJson(json);
+            else _ = Dispatcher.InvokeAsync(() => WebUI.CoreWebView2?.PostWebMessageAsJson(json));
+        }
+        catch { }
+    }
+
+    private void WebUI_NewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs args)
+    {
+        // Pearl is a single-window app, so a popup is never opened (shield on or off). There are no "approved" popups:
+        // embed players are loaded in the iframe itself and never need a second window.
+        args.Handled = true;
+
+        if (!_adShieldEnabled) return;
+
+        string domain = Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri) ? uri.Host.ToLowerInvariant() : "";
+        PostAdBlocked(args.Uri ?? "", domain, "Popup");
+    }
+
+    private void WebUI_WebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs args)
+    {
+        if (!_adShieldEnabled) return;
+
+        try
+        {
+            if (!Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out var uri)) return;
+
+            var category = AdShield.Classify(uri, args.ResourceContext, _adShieldEmbedHost, _adShieldEmbedDomain);
+            if (category == null) return;
+
+            bool isScript = args.ResourceContext == CoreWebView2WebResourceContext.Script ||
+                            AdShield.LooksLikeScript(uri);
+
+            // An empty 200 script (or a 204 for pixels/beacons/frames) is a "successful" load, so players never hit
+            // an anti-adblock error path or stall waiting on a request that was dropped.
+            args.Response = AdShield.CreateBlockedResponse(WebUI.CoreWebView2.Environment, isScript);
+            PostAdBlocked(args.Request.Uri, uri.Host.ToLowerInvariant(), category);
+        }
+        catch
+        {
+            // Never let the shield break a request: on any error the request simply goes through.
+        }
+    }
+
+    private void WebUI_FrameNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        if (!_adShieldEnabled) return;
+
+        try
+        {
+            // Unparseable URIs are left alone: the shield must never break a navigation it can't reason about.
+            if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri)) return;
+            if (AdShield.IsAllowedFrameNavigation(uri, _adShieldEmbedHost, _adShieldEmbedDomain)) return;
+
+            // Off-host redirect inside an embed iframe (store.steampowered.com, youtube.com, opera.com ...): cancel it so the
+            // iframe keeps its current page instead of landing on a "refused to connect" error page.
+            e.Cancel = true;
+            PostAdBlocked(e.Uri, uri.Host.ToLowerInvariant(), "Popup");
+        }
+        catch
+        {
+            // Never let the shield break a navigation: on any error the frame simply navigates.
+        }
+    }
+
+    private void WebUI_FrameNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+    {
+        // Successful loads, and the cancellations / aborts that switching streams or the guard above cause, are expected.
+        if (e.IsSuccess) return;
+        if (e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+        if (e.WebErrorStatus == CoreWebView2WebErrorStatus.ConnectionAborted) return;
+
+        LogCrash("FrameNavigationCompleted", detail: $"WebErrorStatus={e.WebErrorStatus}");
+    }
+
     private void StartVidlinkProxyListener()
     {
         if (_vidlinkListener != null) return;
@@ -433,7 +578,10 @@ public partial class MainWindow : Window
 
         WebUI.CoreWebView2.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.None;
 
-        WebUI.CoreWebView2.NewWindowRequested += (_, args) => args.Handled = true;
+        WebUI.CoreWebView2.NewWindowRequested += WebUI_NewWindowRequested;
+        WebUI.CoreWebView2.WebResourceRequested += WebUI_WebResourceRequested;
+        WebUI.CoreWebView2.FrameNavigationStarting += WebUI_FrameNavigationStarting;
+        WebUI.CoreWebView2.FrameNavigationCompleted += WebUI_FrameNavigationCompleted;
         WebUI.CoreWebView2.NavigationStarting += (_, args) =>
         {
             if (!args.Uri.StartsWith("http://127.0.0.1:5173") && !args.Uri.StartsWith("https://pearl.local"))
@@ -809,6 +957,10 @@ public partial class MainWindow : Window
                     ToggleFullscreen();
                     break;
 
+                case "SET_AD_SHIELD":
+                    HandleSetAdShield(root);
+                    break;
+
                 case "SET_VOLUME":
                     if (_mediaPlayer != null && root.TryGetProperty("volume", out var volProp))
                     {
@@ -1068,5 +1220,171 @@ public partial class MainWindow : Window
         {
             await _torrentEngine.DisposeAsync();
         }
+    }
+}
+
+/// <summary>
+/// Rules for the Ad &amp; Tracker Shield. <see cref="Classify"/> returns "Ad" / "Tracker" only for third-party requests that
+/// match the curated lists AND are not allow-listed; null means "let it through". Allow-listing always wins.
+/// </summary>
+internal static class AdShield
+{
+    // Never blocked: the app itself.
+    private static readonly HashSet<string> FirstPartyHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "pearl.local", "localhost", "127.0.0.1", "[::1]", "::1"
+    };
+
+    // Never blocked: embed players (vidlink.* / vidsrc.* are matched by label below) and metadata APIs.
+    private static readonly HashSet<string> AllowedDomains = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "vidrift.net", "vidrift.in",
+        "themoviedb.org", "tmdb.org", "anilist.co", "tvmaze.com"
+    };
+
+    private static readonly string[] AllowedHostLabelPrefixes = { "vidlink", "vidsrc" };
+
+    // Never blocked: media and caption assets, whatever host serves them.
+    private static readonly string[] MediaExtensions =
+    {
+        ".m3u8", ".ts", ".m4s", ".mp4", ".webm", ".mpd", ".vtt", ".srt", ".key"
+    };
+
+    // Ad networks, popunder / push-ad scripts. A host matches when it equals an entry or is a subdomain of it.
+    private static readonly HashSet<string> AdDomains = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com", "2mdn.net",
+        "adnxs.com", "pubmatic.com", "rubiconproject.com", "openx.net", "adsrvr.org", "casalemedia.com",
+        "smartadserver.com", "amazon-adsystem.com", "adform.net", "criteo.com", "criteo.net",
+        "taboola.com", "outbrain.com", "mgid.com", "adskeeper.com", "revcontent.com",
+        "popads.net", "popcash.net", "popmyads.com", "propellerads.com", "propellerclick.com", "propu.sh",
+        "adsterra.com", "highperformanceformat.com", "exoclick.com", "exosrv.com", "exdynsrv.com", "realsrv.com",
+        "juicyads.com", "trafficjunky.net", "trafficstars.com", "ero-advertising.com", "adtng.com",
+        "clickadu.com", "hilltopads.net", "hilltopads.com", "adcash.com", "a-ads.com",
+        "ad-maven.com", "admaven.com", "onclickads.net", "onclkds.com", "oclasrv.com", "onclasrv.com",
+        "tsyndicate.com", "monetag.com", "alwingulla.com", "bidvertiser.com", "yllix.com", "richads.com",
+        "adspyglass.com", "adsafeprotected.com", "moatads.com"
+    };
+
+    // Analytics / tracking / session-replay beacons.
+    private static readonly HashSet<string> TrackerDomains = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "google-analytics.com", "analytics.google.com", "googletagmanager.com",
+        "facebook.net", "analytics.tiktok.com", "ads-twitter.com", "analytics.twitter.com",
+        "px.ads.linkedin.com", "snap.licdn.com", "bat.bing.com", "clarity.ms",
+        "hotjar.com", "hotjar.io", "fullstory.com", "mouseflow.com", "crazyegg.com", "heapanalytics.com",
+        "mixpanel.com", "amplitude.com", "segment.io", "segment.com",
+        "scorecardresearch.com", "quantserve.com", "quantcount.com", "chartbeat.com", "chartbeat.net",
+        "mc.yandex.ru", "mc.yandex.com", "metrika.yandex.ru", "top-fwz1.mail.ru", "top.mail.ru", "counter.yadro.ru",
+        "statcounter.com", "histats.com", "cloudflareinsights.com",
+        "adobedtm.com", "omtrdc.net", "demdex.net", "bluekai.com", "krxd.net", "everesttech.net"
+    };
+
+    /// <summary>"Ad" | "Tracker" when the request must be blocked, otherwise null.</summary>
+    public static string? Classify(Uri uri, CoreWebView2WebResourceContext context, string? activeEmbedHost, string? activeEmbedDomain)
+    {
+        // Only real network requests. data:, blob:, about:, ws: etc. are never ours to block.
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return null;
+
+        string host = uri.Host.ToLowerInvariant();
+        if (host.Length == 0 || FirstPartyHosts.Contains(host)) return null;
+
+        // Media / captions always pass.
+        if (context == CoreWebView2WebResourceContext.Media || context == CoreWebView2WebResourceContext.TextTrack) return null;
+        string path = uri.AbsolutePath;
+        foreach (var ext in MediaExtensions)
+        {
+            if (path.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) return null;
+        }
+
+        if (IsAllowedHost(host, activeEmbedHost, activeEmbedDomain)) return null;
+
+        if (MatchesDomainSet(host, AdDomains)) return "Ad";
+        if (MatchesDomainSet(host, TrackerDomains)) return "Tracker";
+        return null;
+    }
+
+    /// <summary>True when an iframe may navigate to <paramref name="uri"/>: Pearl's own hosts, about:/blob:/data:, or an allow-listed embed host.</summary>
+    public static bool IsAllowedFrameNavigation(Uri uri, string? activeEmbedHost, string? activeEmbedDomain)
+    {
+        if (uri.Scheme == "about" || uri.Scheme == "blob" || uri.Scheme == "data") return true;
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return false;
+
+        string host = uri.Host.ToLowerInvariant();
+        return FirstPartyHosts.Contains(host) || IsAllowedHost(host, activeEmbedHost, activeEmbedDomain);
+    }
+
+    public static bool LooksLikeScript(Uri uri) =>
+        uri.AbsolutePath.EndsWith(".js", StringComparison.OrdinalIgnoreCase) ||
+        uri.AbsolutePath.EndsWith(".mjs", StringComparison.OrdinalIgnoreCase);
+
+    public static CoreWebView2WebResourceResponse CreateBlockedResponse(CoreWebView2Environment env, bool isScript)
+    {
+        // The stream is owned by WebView2 after this call; do not dispose it.
+        var empty = new MemoryStream(Array.Empty<byte>());
+        return isScript
+            ? env.CreateWebResourceResponse(empty, 200, "OK",
+                "Content-Type: application/javascript\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store")
+            : env.CreateWebResourceResponse(empty, 204, "No Content",
+                "Access-Control-Allow-Origin: *\r\nCache-Control: no-store");
+    }
+
+    private static bool IsAllowedHost(string host, string? activeEmbedHost, string? activeEmbedDomain)
+    {
+        if (MatchesDomainSet(host, AllowedDomains)) return true;
+
+        // vidlink.* / vidsrc.* : any non-TLD label that starts with the player name (vidlink.pro, vidsrc.to,
+        // vidsrc-embed.ru, embed.vidsrc.xyz ...).
+        var labels = host.Split('.');
+        for (int i = 0; i < labels.Length - 1; i++)
+        {
+            foreach (var prefix in AllowedHostLabelPrefixes)
+            {
+                if (labels[i].StartsWith(prefix, StringComparison.Ordinal)) return true;
+            }
+        }
+
+        // The embed that is playing right now (covers custom sources) and its sibling subdomains / CDNs.
+        if (!string.IsNullOrEmpty(activeEmbedHost) && host == activeEmbedHost) return true;
+        if (!string.IsNullOrEmpty(activeEmbedDomain) &&
+            (host == activeEmbedDomain || host.EndsWith("." + activeEmbedDomain, StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    // True when the host, or any parent domain of it (never the bare TLD), is in the set.
+    private static bool MatchesDomainSet(string host, HashSet<string> set)
+    {
+        int start = 0;
+        while (true)
+        {
+            if (set.Contains(start == 0 ? host : host.Substring(start))) return true;
+
+            int dot = host.IndexOf('.', start);
+            if (dot < 0) return false;
+            start = dot + 1;
+            if (host.IndexOf('.', start) < 0) return false; // only the TLD is left
+        }
+    }
+
+    // Approximation of eTLD+1 without a public-suffix list: last two labels, or last three for the common
+    // two-letter-TLD second levels (example.co.uk).
+    public static string RegistrableDomain(string host)
+    {
+        if (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out _)) return host;
+
+        var labels = host.Split('.');
+        if (labels.Length <= 2) return host;
+
+        string tld = labels[^1];
+        string second = labels[^2];
+        bool multiPartSuffix = tld.Length == 2 &&
+            (second is "co" or "com" or "org" or "net" or "gov" or "edu" or "ac" or "or" or "ne" or "go");
+
+        int take = multiPartSuffix && labels.Length >= 3 ? 3 : 2;
+        return string.Join('.', labels.Skip(labels.Length - take));
     }
 }

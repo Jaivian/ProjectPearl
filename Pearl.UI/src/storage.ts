@@ -9,6 +9,8 @@ export interface WatchedEpisodeProgress {
   title?: string;
   secondsWatched: number;
   durationSeconds?: number;
+  /** Set when the player reported the episode finished. Resume points are ignored for completed episodes. */
+  completed?: boolean;
   updatedAt: number;
 }
 
@@ -101,8 +103,9 @@ export function recordWatchProgress(
   secondsWatched: number,
   durationSeconds?: number,
   episodeTitle?: string,
-  /** Pass allowReset only for an explicit restart, so progress may move backwards. */
-  options?: { allowReset?: boolean }
+  /** allowReset: explicit restart, so progress may move backwards (and clears `completed`).
+   *  completed: the player reported the episode finished. */
+  options?: { allowReset?: boolean; completed?: boolean }
 ): void {
   if (!item || !item.id || !(secondsWatched > 0)) return;
 
@@ -120,6 +123,7 @@ export function recordWatchProgress(
   const prevEp = episodes[key];
   const prevSeconds = prevEp?.secondsWatched ?? 0;
   const allowReset = options?.allowReset === true;
+  const completed = options?.completed === true || (!allowReset && prevEp?.completed === true);
 
   // Ignore near-zero reset ticks when real progress is already saved.
   if (!allowReset && secondsWatched <= RESET_TICK_SECONDS && prevSeconds > RESET_TICK_SECONDS) return;
@@ -136,6 +140,7 @@ export function recordWatchProgress(
       typeof durationSeconds === 'number' && durationSeconds > 0
         ? durationSeconds
         : prevEp?.durationSeconds,
+    ...(completed ? { completed: true } : {}),
     updatedAt: now
   };
 
@@ -177,3 +182,70 @@ export function formatWatchDuration(seconds: number): string {
 export function clearWatchHistory(): void {
   localStorage.removeItem(WATCH_HISTORY_STORAGE_KEY);
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Ad & Tracker Shield (web/embed playback only)
+// ---------------------------------------------------------------------------------------------------------------
+
+export const AD_SHIELD_ENABLED_KEY = 'pearl_ad_shield_enabled';
+export const AD_SHIELD_TOTAL_BLOCKED_KEY = 'pearl_ad_shield_total_blocked';
+
+/** The shield is on unless the user explicitly turned it off. */
+export function isAdShieldEnabled(): boolean {
+  try {
+    return localStorage.getItem(AD_SHIELD_ENABLED_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function setAdShieldEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(AD_SHIELD_ENABLED_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage errors: the in-memory choice is still pushed to the host by the caller.
+  }
+}
+
+function readStoredBlockedTotal(): number {
+  try {
+    const n = Number(localStorage.getItem(AD_SHIELD_TOTAL_BLOCKED_KEY));
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+// Blocked hits can arrive in bursts, so the running total lives in memory and is written back debounced.
+let blockedTotalCache: number | null = null;
+let blockedTotalFlushTimer: number | undefined;
+
+/** Cumulative number of ads, trackers and popups blocked across all sessions (`totalBlockedCount`). */
+export function getTotalBlockedCount(): number {
+  if (blockedTotalCache === null) blockedTotalCache = readStoredBlockedTotal();
+  return blockedTotalCache;
+}
+
+export function flushTotalBlockedCount(): void {
+  if (blockedTotalFlushTimer !== undefined) {
+    window.clearTimeout(blockedTotalFlushTimer);
+    blockedTotalFlushTimer = undefined;
+  }
+  if (blockedTotalCache === null) return;
+  try {
+    localStorage.setItem(AD_SHIELD_TOTAL_BLOCKED_KEY, String(blockedTotalCache));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function addToTotalBlockedCount(amount = 1): number {
+  const next = getTotalBlockedCount() + Math.max(0, Math.floor(amount));
+  blockedTotalCache = next;
+  if (blockedTotalFlushTimer === undefined) {
+    blockedTotalFlushTimer = window.setTimeout(flushTotalBlockedCount, 500);
+  }
+  return next;
+}
+
+window.addEventListener('pagehide', flushTotalBlockedCount);
