@@ -14,11 +14,12 @@ import {
   fetchTvSeasons,
   type EpisodeInfo
 } from './api';
-import { loadHomeRecommendations, peekHomeRecommendations } from './recommendations';
+import { loadHomeRecommendations, mediaKey, peekHomeRecommendations } from './recommendations';
 import { deleteSource, getEmbedStreams, getOutOfBoxStreams, getSavedSources, saveSource } from './stream';
 import {
   addToTotalBlockedCount,
   clearWatchHistory,
+  EPISODE_WATCHED_REMAINING_SECONDS,
   episodeProgressKey,
   formatWatchDuration,
   getFavorites,
@@ -26,9 +27,12 @@ import {
   getWatchHistoryEntry,
   getWatchHistorySorted,
   isAdShieldEnabled,
+  isEpisodeWatched,
   isFavorite,
+  markEpisodeWatched,
   recordWatchProgress,
   setAdShieldEnabled,
+  toggleEpisodeWatched,
   toggleFavorite,
   type WatchHistoryEntry,
   type WatchedEpisodeProgress
@@ -841,6 +845,8 @@ function createCardElement(
     hideFavoriteButton?: boolean;
     historyMode?: boolean;
     onFavoriteToggled?: () => void;
+    /** 0-100. When set, a thin watch-progress bar is drawn along the bottom edge of the card (Continue Watching). */
+    progressPct?: number;
   },
   eagerImage = false
 ): HTMLElement {
@@ -901,6 +907,18 @@ function createCardElement(
   overlay.append(title, meta);
   card.appendChild(overlay);
 
+  if (typeof options?.progressPct === 'number' && options.progressPct > 0) {
+    const track = document.createElement('div');
+    track.className = 'card-progress';
+    track.style.cssText =
+      'position:absolute;left:0;right:0;bottom:0;height:4px;background:rgba(255,255,255,0.25);z-index:3;pointer-events:none;';
+    const fill = document.createElement('div');
+    fill.className = 'card-progress-fill';
+    fill.style.cssText = `height:100%;width:${Math.min(100, options.progressPct).toFixed(1)}%;background:var(--accent, #e50914);`;
+    track.appendChild(fill);
+    card.appendChild(track);
+  }
+
   card.addEventListener('click', () => {
     openDetailModal(item, { historyMode: Boolean(options?.historyMode) });
   });
@@ -908,8 +926,19 @@ function createCardElement(
   return card;
 }
 
+interface CatalogSection {
+  title: string;
+  items: MediaItem[];
+  /** Per-section card options; they override the options passed to renderSections(). */
+  options?: { hideFavoriteButton?: boolean; historyMode?: boolean };
+  /** mediaId -> 0-100 watch progress, drawn as a bar on the card. */
+  progress?: Map<string, number>;
+  /** When set and `items` is empty, the heading is still drawn with this message under it instead of being skipped. */
+  emptyText?: string;
+}
+
 function renderSections(
-  sections: { title: string; items: MediaItem[] }[],
+  sections: CatalogSection[],
   gridMode = false,
   options?: {
     hideFavoriteButton?: boolean;
@@ -917,14 +946,19 @@ function renderSections(
     onFavoriteToggled?: () => void;
   }
 ) {
-  const hideFav = Boolean(options?.hideFavoriteButton || options?.historyMode);
-  const leadItem = sections.find((s) => s.items.length > 0)?.items[0];
-  if (leadItem) {
-    renderHero(leadItem, hideFav);
+  const sectionHidesFav = (sec: CatalogSection) =>
+    Boolean(
+      (sec.options?.hideFavoriteButton ?? options?.hideFavoriteButton) ||
+        (sec.options?.historyMode ?? options?.historyMode)
+    );
+  const leadSection = sections.find((s) => s.items.length > 0);
+  const leadItem = leadSection?.items[0];
+  if (leadItem && leadSection) {
+    renderHero(leadItem, sectionHidesFav(leadSection));
   }
 
   let heroHoverTimer: number | undefined;
-  const scheduleHeroUpdate = (item: MediaItem) => {
+  const scheduleHeroUpdate = (item: MediaItem, hideFav: boolean) => {
     window.clearTimeout(heroHoverTimer);
     heroHoverTimer = window.setTimeout(() => {
       renderHero(item, hideFav);
@@ -935,7 +969,7 @@ function renderSections(
   let cardIndex = 0;
 
   for (const sec of sections) {
-    if (!sec.items.length) continue;
+    if (!sec.items.length && !sec.emptyText) continue;
 
     const section = document.createElement('section');
     section.className = `carousel-section${gridMode ? ' grid-mode' : ''}`;
@@ -945,12 +979,27 @@ function renderSections(
     heading.textContent = sec.title;
     section.appendChild(heading);
 
+    if (!sec.items.length) {
+      const msg = document.createElement('p');
+      msg.style.color = 'var(--text-muted)';
+      msg.textContent = sec.emptyText ?? '';
+      section.appendChild(msg);
+      containerFrag.appendChild(section);
+      continue;
+    }
+
+    const secHidesFav = sectionHidesFav(sec);
+
     const row = document.createElement('div');
     row.className = 'carousel-row';
 
     const rowFrag = document.createDocumentFragment();
     for (const item of sec.items) {
-      const card = createCardElement(item, options);
+      const card = createCardElement(item, {
+        ...options,
+        ...sec.options,
+        progressPct: sec.progress?.get(item.id)
+      });
       const img = card.querySelector('img');
       if (img) {
         img.decoding = 'async';
@@ -961,7 +1010,7 @@ function renderSections(
       }
       cardIndex++;
 
-      card.addEventListener('mouseenter', () => scheduleHeroUpdate(item), { passive: true });
+      card.addEventListener('mouseenter', () => scheduleHeroUpdate(item, secHidesFav), { passive: true });
       rowFrag.appendChild(card);
     }
 
@@ -971,6 +1020,155 @@ function renderSections(
   }
 
   carouselsContainer.replaceChildren(containerFrag);
+}
+
+// ---------------------------------------------------------------------------
+// Home tab: Continue Watching -> Recommended For You -> New Picks (always in this order).
+// ---------------------------------------------------------------------------
+const HOME_ROW_LIMIT = 20;
+const NEW_PICKS_PER_CATEGORY = 8;
+
+/** Watch progress (0-100) of the episode (or movie) the user last played; 0 when unknown. */
+function historyProgressPct(entry: WatchHistoryEntry): number {
+  const episodes = entry.episodes ?? {};
+  let latest: WatchedEpisodeProgress | undefined = episodes[episodeProgressKey(entry.lastSeason, entry.lastEpisode)];
+  if (!latest) {
+    for (const ep of Object.values(episodes)) {
+      if (!latest || (ep.updatedAt ?? 0) >= (latest.updatedAt ?? 0)) latest = ep;
+    }
+  }
+  if (!latest) return 0;
+  if (latest.completed) return 100;
+  const duration = Number(latest.durationSeconds ?? 0);
+  const watched = Number(latest.secondsWatched ?? 0);
+  if (!(duration > 0) || !(watched > 0)) return 0;
+  return Math.max(2, Math.min(100, (watched / duration) * 100));
+}
+
+function buildContinueWatching(): { items: MediaItem[]; progress: Map<string, number> } {
+  const items: MediaItem[] = [];
+  const progress = new Map<string, number>();
+  const seen = new Set<string>();
+  for (const entry of getWatchHistorySorted()) {
+    if (seen.has(entry.item.id)) continue;
+    seen.add(entry.item.id);
+    items.push(entry.item);
+    const pct = historyProgressPct(entry);
+    if (pct > 0) progress.set(entry.item.id, pct);
+    if (items.length >= HOME_ROW_LIMIT) break;
+  }
+  return { items, progress };
+}
+
+/**
+ * New Picks. With favorites or watch history: recent, well-rated titles from the loaded catalogs, leaning toward the
+ * categories (movie / TV / anime) the user actually watches and saves. With neither: just the newest movies and TV
+ * shows. Anything already in the rows above is skipped.
+ */
+function buildNewPicks(taken: Set<string>): MediaItem[] {
+  const thisYear = new Date().getFullYear();
+  const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+
+  // Taste signal: how much of the user's history + favorites falls in each category.
+  const affinity: Record<string, number> = {};
+  let signal = 0;
+  const tally = (item: MediaItem) => {
+    affinity[item.category] = (affinity[item.category] ?? 0) + 1;
+    signal += 1;
+  };
+  getWatchHistorySorted().forEach((entry) => tally(entry.item));
+  getFavorites().forEach(tally);
+  const personalized = signal > 0;
+
+  const recencyOf = (item: MediaItem) => {
+    const year = num(item.year);
+    return year > 0 ? Math.max(0, 1 - (thisYear - year) / 5) : 0;
+  };
+  const scoreOf = (item: MediaItem): number => {
+    const rating = num(item.rating) / 10;
+    if (!personalized) return recencyOf(item) * 0.7 + rating * 0.3;
+    const share = (affinity[item.category] ?? 0) / signal;
+    return recencyOf(item) * 0.35 + rating * 0.3 + share * 0.35;
+  };
+
+  // No signal: movies and TV only, newest first. Signal: every catalog, weighted by taste.
+  const caches = personalized ? [moviesCache, tvCache, animeCache] : [moviesCache, tvCache];
+  const perCategory = personalized ? 12 : 10;
+
+  const pool = (onlyRecent: boolean) => {
+    const picked: { item: MediaItem; score: number }[] = [];
+    const seen = new Set<string>();
+    for (const cache of caches) {
+      const ranked = cache
+        .filter((item) => {
+          const key = mediaKey(item);
+          if (taken.has(item.id) || (key !== null && taken.has(key))) return false;
+          if (seen.has(item.id) || !(item.poster || item.backdrop)) return false;
+          return !onlyRecent || num(item.year) >= thisYear - 1;
+        })
+        .map((item) => ({ item, score: scoreOf(item) }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, perCategory);
+      for (const r of ranked) {
+        seen.add(r.item.id);
+        picked.push(r);
+      }
+    }
+    return picked;
+  };
+
+  // The "just new" mode sticks to this year and last; if the catalogs hold too few of those, widen to everything.
+  let picked = personalized ? pool(false) : pool(true);
+  if (!personalized && picked.length < 8) picked = pool(false);
+
+  return picked
+    .sort((a, b) => b.score - a.score)
+    .slice(0, HOME_ROW_LIMIT)
+    .map((r) => r.item);
+}
+
+/**
+ * Renders the three Home rows. Continue Watching is omitted only when watch history is empty; Recommended For You
+ * and New Picks keep their heading (with a message) while loading or empty, so the layout never loses a row.
+ */
+function renderHomeRows(recs: MediaItem[], recsState: 'loading' | 'ready'): void {
+  const cont = buildContinueWatching();
+
+  const taken = new Set<string>();
+  const take = (item: MediaItem) => {
+    taken.add(item.id);
+    const key = mediaKey(item);
+    if (key) taken.add(key);
+  };
+  cont.items.forEach(take);
+  const recItems = recs.filter((item) => !taken.has(item.id));
+  recItems.forEach(take);
+  const picks = buildNewPicks(taken);
+
+  const sections: CatalogSection[] = [];
+  if (cont.items.length > 0) {
+    // historyMode = same resume-focused detail page as the History tab (and no heart, as there).
+    sections.push({
+      title: 'Continue Watching',
+      items: cont.items,
+      progress: cont.progress,
+      options: { historyMode: true, hideFavoriteButton: true }
+    });
+  }
+  sections.push({
+    title: 'Recommended For You',
+    items: recItems,
+    options: { historyMode: false, hideFavoriteButton: false },
+    emptyText: recsState === 'loading' ? 'Loading recommendations...' : 'No recommendations available right now.'
+  });
+  sections.push({
+    title: 'New Picks',
+    items: picks,
+    options: { historyMode: false, hideFavoriteButton: false },
+    emptyText: 'Nothing new to show yet.'
+  });
+
+  renderSections(sections, false);
 }
 
 // Bumped on every refresh so a slow catalog search can never paint over a newer view (e.g. after a tab switch).
@@ -1019,32 +1217,22 @@ async function refreshCatalogView() {
   }
 
   if (activeCategory === 'home') {
-    // "Recommended For You": the cached row first (instant). If it is for different seeds or older than 6h it stays
-    // up while a fresh one loads.
+    // Three rows: Continue Watching, Recommended For You, New Picks. Paint instantly from what is local (history,
+    // cached recommendations, loaded catalogs); a stale or missing recommendations cache is refreshed after.
     const cachedRecs = peekHomeRecommendations();
     const shown = Boolean(cachedRecs && cachedRecs.items.length > 0);
-    const renderRecs = (recs: MediaItem[]) =>
-      renderSections([{ title: 'Recommended For You', items: recs }], true);
-
-    if (shown) {
-      renderRecs(cachedRecs!.items);
-    } else {
-      carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">Loading recommendations...</p>`;
-    }
+    renderHomeRows(shown ? cachedRecs!.items : [], shown || cachedRecs?.fresh ? 'ready' : 'loading');
 
     if (!cachedRecs?.fresh) {
       const freshRecs = await loadHomeRecommendations();
       if (viewToken !== catalogViewToken || activeCategory !== 'home') return;
 
-      if (freshRecs.length === 0) {
-        if (!shown) {
-          carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">No recommendations available right now.</p>`;
-        }
-        return;
-      }
       const changed = freshRecs.map((i) => i.id).join() !== (cachedRecs?.items ?? []).map((i) => i.id).join();
-      // Swap the row in only while this view is still at the top, so the page never jumps under the user.
-      if (changed && (!shown || window.scrollY < 100)) renderRecs(freshRecs);
+      // Swap rows in only while this view is still at the top (or nothing real was shown yet), so the page never
+      // jumps under the user.
+      if ((!shown && (changed || freshRecs.length === 0)) || (changed && window.scrollY < 100)) {
+        renderHomeRows(freshRecs, 'ready');
+      }
     }
   } else if (activeCategory === 'all') {
     renderSections(
@@ -1307,6 +1495,34 @@ function streamMatchesAudioSubMode(stream: StreamingSource, mode: EpisodeAudioSu
   return true;
 }
 
+const WATCHED_CHECK_SVG =
+  '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+function setWatchToggleState(btn: HTMLButtonElement, watched: boolean): void {
+  const label = watched ? 'Mark as unwatched' : 'Mark as watched';
+  btn.setAttribute('aria-pressed', String(watched));
+  btn.setAttribute('aria-label', label);
+  btn.title = label;
+}
+
+/** Updates every visible card of that episode in place (class + button), so nothing re-renders or loses scroll/focus. */
+function syncEpisodeWatchedUi(mediaType: string, mediaId: string, season: number, episode: number): void {
+  const watched = isEpisodeWatched(mediaType, mediaId, season, episode);
+  document.querySelectorAll<HTMLElement>('.episode-card').forEach((card) => {
+    if (
+      card.dataset.mediaId !== mediaId ||
+      card.dataset.mediaType !== mediaType ||
+      Number(card.dataset.season) !== season ||
+      Number(card.dataset.episode) !== episode
+    ) {
+      return;
+    }
+    card.classList.toggle('episode-watched', watched);
+    const btn = card.querySelector<HTMLButtonElement>('.episode-watch-toggle');
+    if (btn) setWatchToggleState(btn, watched);
+  });
+}
+
 function createEpisodeCard(
   item: MediaItem,
   ep: EpisodeInfo,
@@ -1318,6 +1534,11 @@ function createEpisodeCard(
   card.tabIndex = 0;
   card.setAttribute('role', 'button');
   card.dataset.episode = String(ep.episode);
+  card.dataset.season = String(ep.season);
+  card.dataset.mediaId = item.id;
+  card.dataset.mediaType = item.category;
+  const watched = isEpisodeWatched(item.category, item.id, ep.season, ep.episode);
+  card.classList.toggle('episode-watched', watched);
 
   const fallbackImg = item.backdrop || item.poster;
 
@@ -1375,10 +1596,31 @@ function createEpisodeCard(
     info.appendChild(progressWrap);
   }
 
-  card.append(thumb, info);
+  // Top-right badge: a green check when watched, and the quick toggle (also reachable with right-click / long-press).
+  const watchBtn = document.createElement('button');
+  watchBtn.type = 'button';
+  watchBtn.className = 'episode-watch-toggle';
+  watchBtn.innerHTML = WATCHED_CHECK_SVG;
+  setWatchToggleState(watchBtn, watched);
+
+  const toggleWatched = () => {
+    toggleEpisodeWatched(item.category, item.id, ep.season, ep.episode);
+    syncEpisodeWatchedUi(item.category, item.id, ep.season, ep.episode);
+  };
+  watchBtn.addEventListener('click', (e) => {
+    e.stopPropagation(); // must not select / play the episode
+    toggleWatched();
+  });
+  card.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    toggleWatched();
+  });
+
+  card.append(thumb, info, watchBtn);
 
   card.addEventListener('click', () => onSelect(ep));
   card.addEventListener('keydown', (e) => {
+    if (e.target !== card) return; // Enter / Space on the toggle button belongs to the button
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       onSelect(ep);
@@ -1855,6 +2097,7 @@ let currentDurationSeconds: number | undefined;
 // Watch-progress tracking state (see saveWatchProgress)
 const PROGRESS_SAVE_INTERVAL_MS = 5000;
 let lastKnownPlaybackSeconds = 0;
+let autoWatchedKey = ''; // episode already auto-marked watched in this play session (a manual un-mark must stick)
 let lastProgressSaveAt = 0;
 let allowProgressReset = false; // true only after an explicit restart of the current episode
 
@@ -1881,6 +2124,9 @@ const VIDRIFT_ORIGINS = ['https://embed.vidrift.net', 'https://embed.vidrift.in'
 // iframe, so Vidrift gets the same app-level fullscreen as the built-in player (see handleVidriftFullscreenMessage).
 const VIDRIFT_QUERY = 'fs=parent';
 let fullscreenPendingTarget: boolean | null = null; // fullscreen change asked of the host, not yet confirmed
+let embedFullscreenActive = false; // body.embed-fullscreen is applied (HUD / click-catcher overlays are inert)
+let lastHostElementFullscreen = false; // host-reported CoreWebView2.ContainsFullScreenElement
+let lastDocumentFullscreen = false; // document.fullscreenElement !== null at the last fullscreenchange
 
 /** Returns the trusted Vidrift origin of a stream URL, or null when it is not a Vidrift embed. */
 function getVidriftOrigin(stream: StreamingSource | null): string | null {
@@ -2769,6 +3015,8 @@ btnNextEp?.addEventListener('click', async () => {
   const nextTarget = getAdjacentEpisode('next');
   if (!nextTarget) return;
 
+  markLeftEpisodeWatched(); // before stopPlayback() resets the playback position
+
   stopPlayback({ keepItemContext: true });
   await navigateToEpisode(nextTarget.season, nextTarget.episode);
 });
@@ -3055,6 +3303,7 @@ function startPlayback(
   lastKnownPlaybackSeconds = 0;
   lastProgressSaveAt = 0;
   allowProgressReset = false;
+  autoWatchedKey = ''; // new play session: the episode may be auto-marked again
   embedFallbackElapsedMs = 0;
   embedFallbackBaseSeconds = 0;
   embedReportedPosition = false;
@@ -3242,7 +3491,7 @@ function stopPlayback(options?: { keepItemContext?: boolean }) {
   isPlaying = false;
   sendToHost({ action: 'STOP_STREAM' });
 
-  if (activeCategory === 'history') {
+  if (activeCategory === 'history' || activeCategory === 'home') {
     refreshCatalogView();
   }
 }
@@ -3259,6 +3508,7 @@ function isHudSuppressedByFullscreen(): boolean {
 }
 
 function syncHudWithFullscreen(): void {
+  syncEmbedFullscreenUi();
   if (isHudSuppressedByFullscreen()) {
     closeShieldPopover();
     playerOverlay.classList.remove('visible');
@@ -3400,6 +3650,29 @@ function saveWatchProgress(force = false): void {
   );
 }
 
+// Marks the episode being played as watched. Respects "record watch history"; once per play session per episode, so
+// un-marking it by hand afterwards is not undone by the next progress tick.
+function autoMarkEpisodeWatched(): void {
+  const target = currentBaseItem ?? currentPlayItem;
+  if (!target || (target.category !== 'tv' && target.category !== 'anime')) return;
+  if (!pearlSettings.recordWatchHistory) return;
+
+  const key = `${target.category}:${target.id}:S${currentPlaySeason}:E${currentPlayEpisode}`;
+  if (autoWatchedKey === key) return;
+  autoWatchedKey = key;
+
+  if (isEpisodeWatched(target.category, target.id, currentPlaySeason, currentPlayEpisode)) return;
+  markEpisodeWatched(target.category, target.id, currentPlaySeason, currentPlayEpisode);
+  syncEpisodeWatchedUi(target.category, target.id, currentPlaySeason, currentPlayEpisode);
+}
+
+// Moving on to the next episode counts the one being left as watched, but only if something really played
+// (same guard as a player "completed" event).
+function markLeftEpisodeWatched(): void {
+  if (lastKnownPlaybackSeconds <= VIDSRC_MIN_PROGRESS_SECONDS) return;
+  autoMarkEpisodeWatched();
+}
+
 function handlePlayerProgressUpdate(currentSeconds: number, durationSeconds?: number, force = false) {
   currentPlaybackSeconds = Math.max(0, currentSeconds);
   lastKnownPlaybackSeconds = currentPlaybackSeconds;
@@ -3408,6 +3681,16 @@ function handlePlayerProgressUpdate(currentSeconds: number, durationSeconds?: nu
   }
   updateEpisodeNavButtons();
   saveWatchProgress(force);
+  // Last 30 seconds of the episode. The half-way floor keeps a bogus or tiny reported duration (a few seconds of
+  // intro, a placeholder value) from counting an episode as finished the moment it starts.
+  if (
+    currentDurationSeconds &&
+    currentDurationSeconds > 0 &&
+    currentPlaybackSeconds >= currentDurationSeconds / 2 &&
+    currentDurationSeconds - currentPlaybackSeconds <= EPISODE_WATCHED_REMAINING_SECONDS
+  ) {
+    autoMarkEpisodeWatched();
+  }
 }
 
 // Embeds that don't report a position: count the time the embed is actually playing audio. The host reports
@@ -3512,10 +3795,20 @@ function handleVidriftFullscreenMessage(event: MessageEvent, msg: any): boolean 
   return true;
 }
 
-// Plain-browser fullscreen changes (host fullscreen is reported through FULLSCREEN_STATE instead).
+// Plain browser: document fullscreen IS the app's fullscreen. Desktop app: the host's FULLSCREEN_STATE is the source of
+// truth, and this event is only a fallback that keeps the overlays and focus right if that message is late or missing.
 document.addEventListener('fullscreenchange', () => {
-  if ((window as any).chrome?.webview) return;
-  applyFullscreenState(Boolean(document.fullscreenElement));
+  const active = Boolean(document.fullscreenElement);
+  logFullscreen('document.fullscreenchange', { documentFullscreen: active });
+  if (!(window as any).chrome?.webview) {
+    applyFullscreenState(active, { source: 'document' });
+    lastDocumentFullscreen = active;
+    return;
+  }
+  const exited = lastDocumentFullscreen && !active;
+  lastDocumentFullscreen = active;
+  syncEmbedFullscreenUi(isFullscreen || active);
+  if (exited) releaseFullscreenFocus('document.fullscreenchange');
 });
 
 // Season/episode an embed says it is playing. VidSrc sends data.player_info.{season,episode}; the other fields are a
@@ -3553,6 +3846,10 @@ function syncInPlayerEpisode(event: MessageEvent, msg: any): boolean {
 
   // Flush the episode being left while the active S/E still point at it.
   saveWatchProgress(true);
+  // The player moved on to a later episode by itself: the one being left counts as watched.
+  if (reported.season > currentPlaySeason || (reported.season === currentPlaySeason && reported.episode > currentPlayEpisode)) {
+    markLeftEpisodeWatched();
+  }
 
   const { season, episode } = reported;
   currentPlaySeason = season;
@@ -3651,6 +3948,7 @@ function handleVidsrcCompleted(progressSeconds: number, durationSeconds?: number
       completed: true
     });
   }
+  autoMarkEpisodeWatched();
   updateEpisodeNavButtons();
   advanceAfterVidsrcCompleted(target);
 }
@@ -3803,8 +4101,12 @@ window.addEventListener('pagehide', () => saveWatchProgress(true));
     }
   }
 
-  if (data.type === 'FULLSCREEN_STATE') {
-    applyFullscreenState(Boolean(data.isFullscreen));
+  if (data.action === 'FULLSCREEN_STATE' || data.type === 'FULLSCREEN_STATE') {
+    applyFullscreenState(Boolean(data.isFullscreen), {
+      source: 'host',
+      elementFullscreen:
+        typeof data.containsFullScreenElement === 'boolean' ? data.containsFullScreenElement : undefined
+    });
   }
 
   if (data.type === 'TRACKS_LOADED') {
@@ -3878,12 +4180,17 @@ function applyEmbedIframeSandbox(
   iframe: HTMLIFrameElement,
   sandbox?: string | false
 ): void {
+  // Only touch the attribute when it actually changes, so a re-configure during a fullscreen toggle is a no-op.
   if (typeof sandbox === 'string' && sandbox.trim().length > 0) {
-    iframe.setAttribute('sandbox', sandbox.trim());
-  } else {
+    if (iframe.getAttribute('sandbox') !== sandbox.trim()) iframe.setAttribute('sandbox', sandbox.trim());
+  } else if (iframe.hasAttribute('sandbox')) {
     iframe.removeAttribute('sandbox');
   }
 }
+
+// Embed permissions. VidRift (and most embeds) need fullscreen + autoplay; picture-in-picture and encrypted-media
+// are kept so no player feature is lost.
+const EMBED_IFRAME_ALLOW = 'autoplay; fullscreen; picture-in-picture; encrypted-media';
 
 function configureEmbedIframe(
   iframe: HTMLIFrameElement,
@@ -3893,7 +4200,8 @@ function configureEmbedIframe(
 
   if (options.isEmbedUrl) {
     iframe.referrerPolicy = 'strict-origin-when-cross-origin';
-    iframe.setAttribute('allow', 'autoplay; fullscreen; encrypted-media');
+    if (iframe.getAttribute('allow') !== EMBED_IFRAME_ALLOW) iframe.setAttribute('allow', EMBED_IFRAME_ALLOW);
+    if (!iframe.allowFullscreen) iframe.allowFullscreen = true; // legacy allowfullscreen attribute, alongside allow=fullscreen
   } else {
     iframe.removeAttribute('allow');
   }
@@ -3966,16 +4274,87 @@ function toggleFullscreen() {
   sendToHost({ action: 'TOGGLE_FULLSCREEN' });
 }
 
+// --- Fullscreen diagnostics ---------------------------------------------------------------------------------------
+// Verify repeat toggles with:  localStorage.setItem('pearl_debug_fullscreen', '1')  and reload. (Host side:
+// PEARL_DEBUG_FULLSCREEN=1 logs core.ContainsFullScreenElement; it is also sent here as `containsFullScreenElement`.)
+function isFullscreenDebug(): boolean {
+  try {
+    return localStorage.getItem('pearl_debug_fullscreen') === '1';
+  } catch {
+    return false;
+  }
+}
+
+function describeElement(el: Element | null | undefined): string {
+  return el ? `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}` : 'none';
+}
+
+function logFullscreen(source: string, extra: Record<string, unknown> = {}): void {
+  if (!isFullscreenDebug()) return;
+  console.log('[Pearl][fullscreen]', source, {
+    isFullscreen,
+    hostContainsFullScreenElement: lastHostElementFullscreen,
+    fullscreenElement: describeElement(document.fullscreenElement),
+    activeElement: describeElement(document.activeElement),
+    embedFullscreen: embedFullscreenActive,
+    ...extra
+  });
+}
+
+// While an iframe embed is fullscreen, nothing of Pearl's (HUD, buttons, click catchers) may sit over it and swallow
+// its clicks. The class drives CSS (`body.embed-fullscreen #player-overlay ...`); removing it re-enables everything.
+function syncEmbedFullscreenUi(fullscreen: boolean = isFullscreen || Boolean(document.fullscreenElement)): void {
+  const on = fullscreen && playerMode === 'iframe' && document.body.classList.contains('iframe-mode');
+  if (on === embedFullscreenActive && document.body.classList.contains('embed-fullscreen') === on) return;
+  embedFullscreenActive = on;
+  document.body.classList.toggle('embed-fullscreen', on);
+}
+
+// After leaving fullscreen: drop focus that is stuck on a now-hidden control, then give it to the embed (or the page).
+function releaseFullscreenFocus(reason: string): void {
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  window.requestAnimationFrame(() => {
+    if (detailModal.open) return; // a dialog owns focus
+    const embedShown =
+      playerMode === 'iframe' &&
+      document.body.classList.contains('iframe-mode') &&
+      embedIframe.style.display !== 'none';
+    if (embedShown) {
+      embedIframe.focus({ preventScroll: true });
+      try {
+        embedIframe.contentWindow?.focus(); // cross-origin: allowed, best effort
+      } catch {
+        // ignore
+      }
+    } else {
+      window.focus();
+    }
+    logFullscreen(`focus-restored:${reason}`);
+  });
+}
+
 // Single place where a confirmed fullscreen change lands (host FULLSCREEN_STATE or browser fullscreenchange):
 // updates the button, flags <body> so the player container can fill the viewport, and tells the Vidrift iframe.
-function applyFullscreenState(on: boolean): void {
+function applyFullscreenState(
+  on: boolean,
+  meta: { source?: string; elementFullscreen?: boolean } = {}
+): void {
+  const wasOn = isFullscreen;
+  const wasElement = lastHostElementFullscreen;
   isFullscreen = on;
   fullscreenPendingTarget = null;
+  if (typeof meta.elementFullscreen === 'boolean') lastHostElementFullscreen = meta.elementFullscreen;
+
   document.body.classList.toggle('app-fullscreen', on);
   btnFullscreen.textContent = on ? '🗗' : '⛶';
   btnFullscreen.title = on ? 'Exit Fullscreen (Esc)' : 'Fullscreen (F)';
-  syncHudWithFullscreen();
+  syncHudWithFullscreen(); // also refreshes body.embed-fullscreen
   sendFullscreenStateToVidrift();
+
+  // Left fullscreen, or just the embed's own fullscreen ended inside an app that stays fullscreen.
+  const exited = (wasOn && !on) || (wasElement && meta.elementFullscreen === false);
+  if (exited) releaseFullscreenFocus(meta.source ?? 'state');
+  logFullscreen(`applyFullscreenState(${on}) from ${meta.source ?? 'unknown'}`, { wasOn, exited });
 }
 
 btnFullscreen?.addEventListener('click', toggleFullscreen);

@@ -179,8 +179,70 @@ export function formatWatchDuration(seconds: number): string {
   return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(rem)}` : `${pad(mins)}:${pad(rem)}`;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Watched episodes
+// ---------------------------------------------------------------------------------------------------------------
+
+export const WATCHED_EPISODES_STORAGE_KEY = 'pearl_watched_episodes_v1';
+
+/** An episode counts as watched once no more than this many seconds of it remain (roughly when the credits roll). */
+export const EPISODE_WATCHED_REMAINING_SECONDS = 30;
+
+/** `${mediaType}:${mediaId}:S${season}:E${episode}`, e.g. `tv:tmdb-tv-1399:S1:E3`. */
+export function episodeWatchedKey(mediaType: string, mediaId: string, season: number, episode: number): string {
+  const s = Math.max(1, Number(season) || 1);
+  const e = Math.max(1, Number(episode) || 1);
+  return `${mediaType}:${mediaId}:S${s}:E${e}`;
+}
+
+// Explicit choices only: true = marked watched (by the player or the user), false = the user un-marked it. An episode
+// with no entry falls back to the `completed` flag the watch history already stores, so earlier completions show up
+// without a migration.
+function readWatchedChoices(): Record<string, boolean> {
+  const raw = safeReadJson<unknown>(WATCHED_EPISODES_STORAGE_KEY, {});
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, boolean>) : {};
+}
+
+export function isEpisodeWatched(mediaType: string, mediaId: string, season: number, episode: number): boolean {
+  if (!mediaId) return false;
+  const choice = readWatchedChoices()[episodeWatchedKey(mediaType, mediaId, season, episode)];
+  if (typeof choice === 'boolean') return choice;
+  return getWatchHistoryMap()[mediaId]?.episodes?.[episodeProgressKey(season, episode)]?.completed === true;
+}
+
+export function setEpisodeWatched(
+  mediaType: string,
+  mediaId: string,
+  season: number,
+  episode: number,
+  watched: boolean
+): void {
+  if (!mediaId) return;
+  const key = episodeWatchedKey(mediaType, mediaId, season, episode);
+  const choices = readWatchedChoices();
+  if (choices[key] === watched) return;
+  choices[key] = watched;
+  safeWriteJson(WATCHED_EPISODES_STORAGE_KEY, choices);
+}
+
+export function markEpisodeWatched(mediaType: string, mediaId: string, season: number, episode: number): void {
+  setEpisodeWatched(mediaType, mediaId, season, episode, true);
+}
+
+/** Flips the episode and returns its new state (as actually stored, so a failed write reads back unchanged). */
+export function toggleEpisodeWatched(mediaType: string, mediaId: string, season: number, episode: number): boolean {
+  setEpisodeWatched(mediaType, mediaId, season, episode, !isEpisodeWatched(mediaType, mediaId, season, episode));
+  return isEpisodeWatched(mediaType, mediaId, season, episode);
+}
+
 export function clearWatchHistory(): void {
   localStorage.removeItem(WATCH_HISTORY_STORAGE_KEY);
+  // The watched marks are part of the history: leaving them would show green checks for episodes that are gone.
+  try {
+    localStorage.removeItem(WATCHED_EPISODES_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

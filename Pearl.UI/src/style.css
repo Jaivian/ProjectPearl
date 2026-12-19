@@ -1752,3 +1752,91 @@ details.sources-panel:not([open]) > summary.sources-head::after {
     z-index: 2;
   }
 }
+
+/* Fullscreen embed (toggled from main.ts): nothing of Pearl's may catch clicks meant for the embed. Removing the class
+   (leaving fullscreen) restores the HUD's normal pointer-events. */
+/* Specificity is deliberately above `body.iframe-mode #player-overlay .hud-top { pointer-events: auto !important }`. */
+html body.embed-fullscreen.iframe-mode #player-overlay,
+html body.embed-fullscreen.iframe-mode #player-overlay * {
+  pointer-events: none !important;
+}
+
+html body.embed-fullscreen #embed-iframe {
+  pointer-events: auto !important;
+}
+
+/* Watched episodes (toggled from main.ts). The green outline is a 1px border plus a 0.5px ring so the card does not
+   change size; the focus ring is an `outline`, so keyboard / D-pad focus still stacks on top of it. */
+.episode-card {
+  position: relative;
+}
+
+.episode-title {
+  padding-right: 28px; /* room for the top-right badge */
+}
+
+.episode-card.episode-watched {
+  border-color: #22c55e;
+  box-shadow: 0 0 0 0.5px #22c55e, 0 0 14px rgba(34, 197, 94, 0.2);
+}
+
+.episode-card.episode-watched:hover,
+.episode-card.episode-watched:focus-visible {
+  border-color: #22c55e; /* keep the green; the hover tint on the background still shows */
+  box-shadow: 0 0 0 0.5px #22c55e, 0 0 18px rgba(34, 197, 94, 0.32);
+}
+
+.episode-card.episode-watched.active {
+  box-shadow: 0 0 0 0.5px #22c55e, 0 0 18px var(--accent-glow);
+}
+
+.episode-watch-toggle {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(9, 11, 16, 0.6);
+  color: transparent; /* unwatched: just an empty ring */
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.episode-card:hover .episode-watch-toggle,
+.episode-card:focus-within .episode-watch-toggle,
+.episode-watch-toggle:focus-visible,
+.episode-card.episode-watched .episode-watch-toggle {
+  opacity: 1;
+}
+
+.episode-watch-toggle:hover {
+  color: rgba(255, 255, 255, 0.7);
+  border-color: #22c55e;
+}
+
+.episode-card.episode-watched .episode-watch-toggle {
+  color: #fff;
+  background: #22c55e;
+  border-color: #22c55e;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+}
+
+.episode-watch-toggle:focus-visible {
+  outline: 2px solid var(--accent, #7dd3fc);
+  outline-offset: 2px;
+}
+
+/* Touch / TV: there is no hover, so keep the ring faintly visible as the tap target. */
+@media (hover: none) {
+  .episode-card:not(.episode-watched) .episode-watch-toggle {
+    opacity: 0.6;
+  }
+}

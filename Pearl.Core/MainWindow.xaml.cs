@@ -37,6 +37,10 @@ public partial class MainWindow : Window
     private Rect _prevBounds; // restore bounds (DIPs) saved when entering fullscreen
     private bool _prevTopmost;
     private bool _elementDrivenFullscreen; // fullscreen was started by a page element (iframe/video), not Pearl's own button
+    private CoreWebView2? _fullscreenCore;       // the CoreWebView2 whose ContainsFullScreenElementChanged we are subscribed to
+    private bool _lastContainsFullScreenElement; // last ContainsFullScreenElement value acted on (drops repeat events)
+    // Set PEARL_DEBUG_FULLSCREEN=1 to log every fullscreen transition (Debug output + the perf log).
+    private static readonly bool DebugFullscreen = Environment.GetEnvironmentVariable("PEARL_DEBUG_FULLSCREEN") == "1";
 
     // Ad & Tracker Shield (web/embed playback only). Off until the web UI syncs its saved setting (SET_AD_SHIELD), so a
     // missing sync can never block anything.
@@ -202,6 +206,7 @@ public partial class MainWindow : Window
 
     private void SetFullscreen(bool on)
     {
+        LogFullscreen($"SetFullscreen({on})");
         if (on != _isFullscreen)
         {
             if (on)
@@ -252,15 +257,131 @@ public partial class MainWindow : Window
                 }
 
                 if (_prevWindowState == WindowState.Maximized) WindowState = WindowState.Maximized;
+
+                // Leaving fullscreen (Esc, the embed's own button, Pearl's button) must hand keyboard focus back to the
+                // WebView2 control, or the next key press goes nowhere.
+                RestoreWebViewFocus();
             }
         }
 
+        PostFullscreenState();
+    }
+
+    // Tells the web UI the real window state. Posted on every transition, including element-only changes and Esc exits,
+    // so the UI never has to guess.
+    private void PostFullscreenState()
+    {
+        var core = WebUI.CoreWebView2;
+        if (core == null) return;
+
         var json = JsonSerializer.Serialize(new
         {
-            type = "FULLSCREEN_STATE",
-            isFullscreen = _isFullscreen
+            action = "FULLSCREEN_STATE",
+            isFullscreen = _isFullscreen,
+            containsFullScreenElement = core.ContainsFullScreenElement
         });
-        WebUI.CoreWebView2?.PostWebMessageAsJson(json);
+        core.PostWebMessageAsString(json);
+        LogFullscreen("posted FULLSCREEN_STATE");
+    }
+
+    private void RestoreWebViewFocus()
+    {
+        // Deferred: the window style / state changes above are still being applied when this is called.
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        {
+            if (!IsLoaded || !IsActive) return; // another app has focus: it must keep it
+            WebUI.Focus();
+            System.Windows.Input.Keyboard.Focus(WebUI);
+            LogFullscreen("focus restored to WebUI");
+        }));
+    }
+
+    // ContainsFullScreenElement is the single source of truth for element fullscreen. Unsubscribing first means a
+    // re-initialised control, a second Loaded or a recreated CoreWebView2 can never leave two handlers firing.
+    private void AttachFullscreenSync(CoreWebView2? core)
+    {
+        DetachFullscreenSync();
+        if (core == null) return;
+
+        core.ContainsFullScreenElementChanged -= Core_ContainsFullScreenElementChanged;
+        core.ContainsFullScreenElementChanged += Core_ContainsFullScreenElementChanged;
+        _fullscreenCore = core;
+        _lastContainsFullScreenElement = core.ContainsFullScreenElement;
+    }
+
+    private void DetachFullscreenSync()
+    {
+        if (_fullscreenCore != null)
+        {
+            try { _fullscreenCore.ContainsFullScreenElementChanged -= Core_ContainsFullScreenElementChanged; }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+            _fullscreenCore = null;
+        }
+        _lastContainsFullScreenElement = false;
+    }
+
+    private void WebUI_CoreWebView2InitializationCompleted(object? sender, CoreWebView2InitializationCompletedEventArgs e)
+    {
+        if (e.IsSuccess) AttachFullscreenSync(WebUI.CoreWebView2);
+    }
+
+    // Element fullscreen (an iframe's own fullscreen button, <video>.requestFullscreen(), Vidrift without fs=parent...)
+    // only fills the WebView2 control. Make the whole window follow it so it covers the taskbar too.
+    private void Core_ContainsFullScreenElementChanged(object? sender, object e)
+    {
+        var core = sender as CoreWebView2 ?? WebUI.CoreWebView2;
+        if (core == null) return;
+
+        bool element = core.ContainsFullScreenElement;
+        if (element == _lastContainsFullScreenElement)
+        {
+            LogFullscreen($"ignored duplicate ContainsFullScreenElement={element}");
+            return;
+        }
+        _lastContainsFullScreenElement = element;
+        LogFullscreen($"ContainsFullScreenElementChanged -> {element}");
+
+        if (element)
+        {
+            if (!_isFullscreen)
+            {
+                _elementDrivenFullscreen = true;
+                SetFullscreen(true);
+            }
+            else
+            {
+                PostFullscreenState(); // window already fullscreen (Pearl's own toggle): just resync the UI
+            }
+        }
+        else if (_elementDrivenFullscreen)
+        {
+            SetFullscreen(false); // restores the window, focus and posts the state
+        }
+        else
+        {
+            // The element left fullscreen but the window stays fullscreen: still resync the UI and give focus back.
+            PostFullscreenState();
+            RestoreWebViewFocus();
+        }
+    }
+
+    private void LogFullscreen(string message)
+    {
+        if (!DebugFullscreen) return;
+        string line;
+        try
+        {
+            line = $"[FS] {message} | _isFullscreen={_isFullscreen} elementDriven={_elementDrivenFullscreen} " +
+                   $"ContainsFullScreenElement={WebUI.CoreWebView2?.ContainsFullScreenElement} WindowState={WindowState} " +
+                   $"WebUIKeyboardFocusWithin={WebUI.IsKeyboardFocusWithin}";
+        }
+        catch (Exception ex)
+        {
+            line = $"[FS] {message} | (state unavailable: {ex.GetType().Name})";
+        }
+        System.Diagnostics.Debug.WriteLine(line);
+        TorrentEngine.LogPerf(line);
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -540,6 +661,8 @@ public partial class MainWindow : Window
         );
         Loaded += MainWindow_Loaded;
         Closed += MainWindow_Closed;
+        WebUI.CoreWebView2InitializationCompleted -= WebUI_CoreWebView2InitializationCompleted;
+        WebUI.CoreWebView2InitializationCompleted += WebUI_CoreWebView2InitializationCompleted;
 
         // While fullscreen, stay above the taskbar only while Pearl is the active window, so Alt+Tab, other apps and
         // message boxes still show on top of it.
@@ -592,21 +715,7 @@ public partial class MainWindow : Window
 
         WebUI.CoreWebView2.WebMessageReceived += WebUI_WebMessageReceived;
 
-        // Element fullscreen (an iframe's own fullscreen button, <video>.requestFullscreen(), Vidrift without fs=parent...)
-        // only fills the WebView2 control. Make the whole window follow it so it covers the taskbar too.
-        WebUI.CoreWebView2.ContainsFullScreenElementChanged += (_, _) =>
-        {
-            bool element = WebUI.CoreWebView2.ContainsFullScreenElement;
-            if (element && !_isFullscreen)
-            {
-                _elementDrivenFullscreen = true;
-                SetFullscreen(true);
-            }
-            else if (!element && _elementDrivenFullscreen)
-            {
-                SetFullscreen(false);
-            }
-        };
+        AttachFullscreenSync(WebUI.CoreWebView2); // -= then += (see AttachFullscreenSync)
         WebUI.CoreWebView2.IsDocumentPlayingAudioChanged += (_, _) => PostAudioState();
 
         // Extract wwwroot off the UI thread so cold starts don't stall rendering
@@ -1191,6 +1300,7 @@ public partial class MainWindow : Window
 
     private async void MainWindow_Closed(object? sender, EventArgs e)
     {
+        DetachFullscreenSync();
         BeginPlaybackGeneration(out _);
 
         try
