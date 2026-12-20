@@ -1,5 +1,5 @@
 import { type MediaItem } from './data';
-import { fetchSeedRecommendations, fetchTrendingMovies, fetchTrendingTV } from './api';
+import { fetchSeedRecommendations, fetchTrendingMovies, fetchTrendingTV, isAdultEnabled } from './api';
 import { getFavorites, getWatchHistorySorted } from './storage';
 
 // Home > "Recommended For You": weighted seeds (watch history + favorites) -> per-seed recommendations -> one scored,
@@ -27,6 +27,8 @@ interface ScoredRec {
 
 interface HomeRecsCache {
   signature: string;
+  /** The "Include 18+ Content" setting the list was built under. Caches without it (older builds) are ignored. */
+  adult: boolean;
   updatedAt: number;
   items: ScoredRec[];
 }
@@ -37,6 +39,16 @@ export function mediaKey(item: MediaItem): string | null {
   if (tmdb) return `${tmdb[1]}:${tmdb[2]}`;
   const anime = item.id.match(/^anilist-(\d+)$/);
   return anime ? `anime:${anime[1]}` : null;
+}
+
+/** Seed signature plus the 18+ setting, so a toggle never reuses a list (or in-flight load) built under the other value. */
+function signatureOf(seeds: Seed[]): string {
+  return `${isAdultEnabled() ? '18' : 'sfw'}:${seeds.map((s) => s.key).join('|')}`;
+}
+
+/** With 18+ OFF, adult-flagged titles never appear, even if a seed or fallback list carries one. */
+function allowed(item: MediaItem): boolean {
+  return isAdultEnabled() || !item.isAdult;
 }
 
 function ageWeight(lastWatchedAt: number, now: number): number {
@@ -98,7 +110,7 @@ async function scoreFromSeeds(seeds: Seed[], excluded: Set<string>): Promise<Sco
     const seenForSeed = new Set<string>();
     list.forEach((item, index) => {
       const key = mediaKey(item);
-      if (!key || excluded.has(key) || seenForSeed.has(key)) return;
+      if (!key || excluded.has(key) || seenForSeed.has(key) || !allowed(item)) return;
       seenForSeed.add(key);
 
       const rankDecay = Math.max(0.5, 1 - index * 0.04);
@@ -125,7 +137,7 @@ async function trendingFallback(excluded: Set<string>): Promise<ScoredRec[]> {
   return [...movies, ...shows]
     .filter((item) => {
       const key = mediaKey(item);
-      return key !== null && !excluded.has(key);
+      return key !== null && !excluded.has(key) && allowed(item);
     })
     .map((item) => ({ item, score: ratingBoost(item) }))
     .sort((a, b) => b.score - a.score)
@@ -139,6 +151,7 @@ function readCache(): HomeRecsCache | null {
       parsed &&
       typeof parsed.signature === 'string' &&
       typeof parsed.updatedAt === 'number' &&
+      typeof parsed.adult === 'boolean' &&
       Array.isArray(parsed.items)
     ) {
       return parsed as HomeRecsCache;
@@ -163,13 +176,13 @@ function writeCache(cache: HomeRecsCache): void {
  */
 export function peekHomeRecommendations(): { items: MediaItem[]; fresh: boolean } | null {
   const cache = readCache();
-  if (!cache) return null;
+  if (!cache || cache.adult !== isAdultEnabled()) return null;
 
   const now = Date.now();
   const seeds = pickSeeds(now);
   const excluded = excludedKeys(seeds);
   const fresh =
-    cache.signature === seeds.map((s) => s.key).join('|') &&
+    cache.signature === signatureOf(seeds) &&
     now >= cache.updatedAt &&
     now - cache.updatedAt < HOME_RECS_TTL_MS;
 
@@ -178,7 +191,7 @@ export function peekHomeRecommendations(): { items: MediaItem[]; fresh: boolean 
     .map((rec) => rec.item)
     .filter((item) => {
       const key = mediaKey(item);
-      return key !== null && !excluded.has(key);
+      return key !== null && !excluded.has(key) && allowed(item);
     });
   return { items, fresh };
 }
@@ -188,7 +201,7 @@ let inflight: { signature: string; promise: Promise<MediaItem[]> } | null = null
 export function loadHomeRecommendations(): Promise<MediaItem[]> {
   const now = Date.now();
   const seeds = pickSeeds(now);
-  const signature = seeds.map((s) => s.key).join('|');
+  const signature = signatureOf(seeds);
   if (inflight?.signature === signature) return inflight.promise;
 
   const promise = (async () => {
@@ -196,7 +209,7 @@ export function loadHomeRecommendations(): Promise<MediaItem[]> {
     const scored = seeds.length > 0 ? await scoreFromSeeds(seeds, excluded) : [];
     if (scored.length > 0 || seeds.length === 0) {
       const recs = seeds.length === 0 ? await trendingFallback(excluded) : scored;
-      if (recs.length > 0) writeCache({ signature, updatedAt: Date.now(), items: recs });
+      if (recs.length > 0) writeCache({ signature, adult: isAdultEnabled(), updatedAt: Date.now(), items: recs });
       return recs.map((rec) => rec.item);
     }
     // Seeds exist but nothing usable came back (offline / all excluded): show trending, but don't cache it.

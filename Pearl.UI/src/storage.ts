@@ -170,6 +170,26 @@ export function recordWatchProgress(
   safeWriteJson(WATCH_HISTORY_STORAGE_KEY, map);
 }
 
+/** A saved position of this many seconds or less is "just started", not worth resuming. */
+export const RESUME_MIN_SECONDS = 10;
+/** At or past this fraction of a known duration the title counts as finished, so a replay starts from 0. */
+export const RESUME_FINISHED_FRACTION = 0.95;
+
+/**
+ * Where playback of a title should resume, in whole seconds, or 0 to start from the beginning: nothing saved, 10s or
+ * less in, or already finished (flagged completed, or at >= 95% of a known duration). Reads the same per-episode
+ * record recordWatchProgress writes, so movies use season = episode = 1.
+ */
+export function getResumePositionSeconds(itemId: string, season = 1, episode = 1): number {
+  const ep = getWatchHistoryEntry(itemId)?.episodes?.[episodeProgressKey(season, episode)];
+  if (!ep || ep.completed) return 0;
+  const seconds = Math.floor(Number(ep.secondsWatched) || 0);
+  if (seconds <= RESUME_MIN_SECONDS) return 0;
+  const duration = Number(ep.durationSeconds) || 0;
+  if (duration > 0 && seconds >= duration * RESUME_FINISHED_FRACTION) return 0;
+  return seconds;
+}
+
 export function formatWatchDuration(seconds: number): string {
   const sec = Math.max(0, Math.floor(seconds));
   const hrs = Math.floor(sec / 3600);
@@ -235,6 +255,62 @@ export function toggleEpisodeWatched(mediaType: string, mediaId: string, season:
   return isEpisodeWatched(mediaType, mediaId, season, episode);
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Last stream source used (so a card click / Play can reuse it)
+// ---------------------------------------------------------------------------------------------------------------
+
+export const LAST_SOURCE_STORAGE_KEY = 'pearl_last_source_v1';
+const LAST_SOURCE_GLOBAL_KEY = '*';
+const LAST_SOURCE_MAX_ENTRIES = 100;
+
+export interface LastSource {
+  /** Source name without the " • Embed" style suffix, e.g. "Vidrift", "VidSrc.sh". */
+  provider: string;
+  kind: 'embed' | 'http' | 'torrent';
+}
+
+interface StoredLastSource extends LastSource {
+  at: number;
+}
+
+function readLastSources(): Record<string, StoredLastSource> {
+  const raw = safeReadJson<unknown>(LAST_SOURCE_STORAGE_KEY, {});
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, StoredLastSource>) : {};
+}
+
+function isLastSource(v: unknown): v is StoredLastSource {
+  const s = v as Partial<StoredLastSource> | null;
+  return (
+    !!s &&
+    typeof s.provider === 'string' &&
+    (s.kind === 'embed' || s.kind === 'http' || s.kind === 'torrent')
+  );
+}
+
+/** The source last played for this title, else the one last played for anything. */
+export function getLastSource(mediaId: string): LastSource | null {
+  const all = readLastSources();
+  const hit = all[mediaId] ?? all[LAST_SOURCE_GLOBAL_KEY];
+  return isLastSource(hit) ? { provider: hit.provider, kind: hit.kind } : null;
+}
+
+export function rememberLastSource(mediaId: string, source: LastSource): void {
+  if (!mediaId || !source.provider) return;
+  const all = readLastSources();
+  const entry: StoredLastSource = { provider: source.provider, kind: source.kind, at: Date.now() };
+  all[mediaId] = entry;
+  all[LAST_SOURCE_GLOBAL_KEY] = entry;
+
+  const keys = Object.keys(all).filter((k) => k !== LAST_SOURCE_GLOBAL_KEY);
+  if (keys.length > LAST_SOURCE_MAX_ENTRIES) {
+    keys
+      .sort((a, b) => (all[a]?.at ?? 0) - (all[b]?.at ?? 0))
+      .slice(0, keys.length - LAST_SOURCE_MAX_ENTRIES)
+      .forEach((k) => delete all[k]);
+  }
+  safeWriteJson(LAST_SOURCE_STORAGE_KEY, all);
+}
+
 export function clearWatchHistory(): void {
   localStorage.removeItem(WATCH_HISTORY_STORAGE_KEY);
   // The watched marks are part of the history: leaving them would show green checks for episodes that are gone.
@@ -242,6 +318,22 @@ export function clearWatchHistory(): void {
     localStorage.removeItem(WATCHED_EPISODES_STORAGE_KEY);
   } catch {
     // Ignore storage errors
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 18+ content toggle
+// ---------------------------------------------------------------------------------------------------------------
+
+export const ADULT_CONTENT_STORAGE_KEY = 'pearl_show_adult_content';
+
+/** Persists the "Include 18+ Content" choice ('true' / 'false'). Returns false when it could not be written. */
+export function setAdultEnabled(enabled: boolean): boolean {
+  try {
+    localStorage.setItem(ADULT_CONTENT_STORAGE_KEY, enabled ? 'true' : 'false');
+    return localStorage.getItem(ADULT_CONTENT_STORAGE_KEY) === (enabled ? 'true' : 'false');
+  } catch {
+    return false;
   }
 }
 

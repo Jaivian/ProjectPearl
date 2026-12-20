@@ -17,6 +17,7 @@ namespace Pearl.Core;
 
 public partial class MainWindow : Window
 {
+
     private LibVLC? _libVLC;
     private MediaPlayer? _mediaPlayer;
     private Media? _currentMedia;
@@ -25,6 +26,14 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _playCts;
     private Task _activePlayTask = Task.CompletedTask;
     private EventHandler<EventArgs>? _perfFirstPlayingHandler;
+
+    // Resume position the UI asked for with PLAY_STREAM. LibVLC silently ignores a seek made before the media's length
+    // is known and it is seekable, so the stats timer applies it once, on the first tick where both are true.
+    // _hasAppliedResume is the one-shot guard: after it flips, pausing/resuming or any later tick never seeks again.
+    private long _pendingResumeMs;
+    private long _pendingResumeGeneration;
+    private bool _hasAppliedResume = true;
+    private DateTime _pendingResumeDeadlineUtc;
 
     // Generation guard & transition lock to prevent UI freezes, race crashes, and infinite torrent loading
     private long _playbackGeneration;
@@ -807,6 +816,7 @@ public partial class MainWindow : Window
         _statsTimer.Tick += (_, _) =>
         {
             _torrentEngine?.PollStats();
+            TryApplyPendingResume();
             if (_mediaPlayer != null && _mediaPlayer.IsPlaying)
             {
                 var timeJson = JsonSerializer.Serialize(new
@@ -831,6 +841,7 @@ public partial class MainWindow : Window
     private CancellationToken BeginPlaybackGeneration(out long generation)
     {
         generation = Interlocked.Increment(ref _playbackGeneration);
+        CancelPendingResume();
 
         CancellationTokenSource? oldCts = Interlocked.Exchange(ref _playCts, null);
         if (oldCts != null)
@@ -993,8 +1004,16 @@ public partial class MainWindow : Window
                             uriList.Add(singleUri);
                     }
 
+                    // Where to start, in ms. Absent / 0 = from the beginning (also what the UI sends for finished titles).
+                    long resumeMs = root.TryGetProperty("resumeMs", out var resumeProp) &&
+                                    resumeProp.ValueKind == JsonValueKind.Number &&
+                                    resumeProp.TryGetInt64(out var parsedResumeMs) &&
+                                    parsedResumeMs > 0
+                        ? parsedResumeMs
+                        : 0;
+
                     // Queue immediately off the UI thread so clicking a torrent never freezes WebView2
-                    _activePlayTask = QueuePlaybackAsync(uriList, season, episode);
+                    _activePlayTask = QueuePlaybackAsync(uriList, season, episode, resumeMs);
                     break;
                 }
 
@@ -1042,6 +1061,7 @@ public partial class MainWindow : Window
                     break;
 
                 case "SEEK_STREAM":
+                    CancelPendingResume();
                     if (_mediaPlayer != null && root.TryGetProperty("position", out var posProp))
                     {
                         _mediaPlayer.Position = (float)posProp.GetDouble();
@@ -1139,7 +1159,8 @@ public partial class MainWindow : Window
     private Task QueuePlaybackAsync(
         IReadOnlyList<string> uris,
         int season,
-        int episode)
+        int episode,
+        long resumeMs = 0)
     {
         if (_libVLC == null || _mediaPlayer == null || _torrentEngine == null || uris.Count == 0)
             return Task.CompletedTask;
@@ -1240,6 +1261,13 @@ public partial class MainWindow : Window
                         _perfFirstPlayingHandler = onFirstPlaying;
                         player.Playing += onFirstPlaying;
 
+                        // Armed before Play() so the very first tick that can seek does it; generation-stamped so a
+                        // newer stream or a stop (which bumps the generation) can never receive this position.
+                        _pendingResumeMs = resumeMs;
+                        _pendingResumeGeneration = generation;
+                        _pendingResumeDeadlineUtc = DateTime.UtcNow.AddSeconds(60);
+                        _hasAppliedResume = resumeMs <= 0;
+
                         playSw.Start();
                         player.Play(_currentMedia);
                     });
@@ -1278,6 +1306,38 @@ public partial class MainWindow : Window
                 }
             }
         }, CancellationToken.None);
+    }
+
+    private void CancelPendingResume()
+    {
+        _hasAppliedResume = true;
+        _pendingResumeMs = 0;
+    }
+
+    /// <summary>UI thread (stats timer). Seeks once to the pending resume position when LibVLC is ready for it.</summary>
+    private void TryApplyPendingResume()
+    {
+        if (_hasAppliedResume) return;
+
+        MediaPlayer? player = _mediaPlayer;
+        if (player == null ||
+            Volatile.Read(ref _playbackGeneration) != _pendingResumeGeneration ||
+            DateTime.UtcNow > _pendingResumeDeadlineUtc)
+        {
+            CancelPendingResume(); // superseded, or never became seekable: give up rather than seek later
+            return;
+        }
+
+        long length = player.Length;
+        if (!player.IsPlaying || length <= 0 || !player.IsSeekable) return; // not ready yet: the next tick retries
+
+        long target = _pendingResumeMs;
+        CancelPendingResume(); // one-shot: set before seeking so nothing can apply it twice
+
+        // A saved position at (or past) the end means this file is shorter than the one that was watched.
+        if (target >= length - 5000) return;
+
+        player.Time = target;
     }
 
     private async Task StopPlaybackAsync()

@@ -11,5 +11,11 @@
   "devDependencies": {
     "typescript": "~7.0.2",
     "vite": "^8.4.0"
+  },
+  "dependencies": {
+    "@nekolab/hanime": "^0.3.0"
+  },
+  "allowScripts": {
+    "@nekolab/hanime@0.3.0": true
   }
 }

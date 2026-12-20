@@ -1,5 +1,7 @@
 import { catalogData, type MediaCategory, type MediaItem } from './data';
 import { getMediaFusionBase } from './stream';
+import { setHanimeIndex, clearHanimeIndex, type HanimeEntry } from './hanime'
+import { ADULT_CONTENT_STORAGE_KEY } from './storage';
 
 const TMDB_API_KEY = '63f16b494b9c234af1a87fa7c0e488ac';
 const TMDB_BASE = ['https:/', 'api.themoviedb.org', '3'].join('/');
@@ -98,6 +100,45 @@ function withDeadline<T>(p: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+// ---------- 18+ content toggle ----------
+/** True only when the user turned on "Include 18+ Content" in Settings. Default (nothing stored) is OFF. */
+export function isAdultEnabled(): boolean {
+  try {
+    return localStorage.getItem(ADULT_CONTENT_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+/** Cache-key suffix so toggling never serves a list fetched under the other setting. */
+const adultKey = (adult: boolean = isAdultEnabled()) => (adult ? '18' : 'sfw');
+
+/** AniList `$isAdult`: false when OFF; omitted when ON so SFW and 18+ titles are both returned. */
+const anilistAdultVars = (adult: boolean = isAdultEnabled()): { isAdult?: boolean } => (adult ? {} : { isAdult: false });
+
+// AniList entries are anime, so only a TMDB hit that is plausibly the same anime may be used. Taking `results[0]`
+// blindly let a live-action show or film with the same name (e.g. "Overflow") supply the anime's embeds or episode art, and vice versa.
+const ANIME_ORIGIN_LANGS = new Set(['ja', 'zh', 'ko']);
+
+function comparableTitle(raw: unknown): string {
+  return typeof raw === 'string' ? raw.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() : '';
+}
+
+/** Exact title + anime origin first, then exact title + Animation genre, then the first anime-origin hit; else null. */
+export function pickAnimeHit(results: any[] | undefined, title: string): any | null {
+  const hits = (results || []).filter((r) => r?.id);
+  const want = comparableTitle(title);
+  const sameTitle = (r: any) =>
+    want !== '' && [r.name, r.title, r.original_name, r.original_title].some((t) => comparableTitle(t) === want);
+  const animeOrigin = (r: any) => ANIME_ORIGIN_LANGS.has(r.original_language);
+  return (
+    hits.find((r) => animeOrigin(r) && sameTitle(r)) ??
+    hits.find((r) => Array.isArray(r.genre_ids) && r.genre_ids.includes(16) && sameTitle(r)) ??
+    hits.find(animeOrigin) ??
+    null
+  );
+}
+
 // ---------- Card cache + in-flight deduplication ----------
 const cardCache = new Map<string, { at: number; data: MediaItem[] }>();
 const inflightCards = new Map<string, Promise<MediaItem[]>>();
@@ -131,11 +172,12 @@ export function clearCardCaches(): void {
 }
 
 export async function fetchTrendingMovies(): Promise<MediaItem[]> {
+  const cacheKey = `trending:movie:${adultKey()}`;
   if (!TMDB_API_KEY.trim()) return catalogData.filter((i) => i.category === 'movie');
-  const cached = getCachedCards('trending:movie');
+  const cached = getCachedCards(cacheKey);
   if (cached) return cached;
 
-  return runDeduped('trending:movie', async () => {
+  return runDeduped(cacheKey, async () => {
     try {
       const key = TMDB_API_KEY.trim();
       const settled = await Promise.allSettled([1, 2].map((p) =>
@@ -156,11 +198,12 @@ export async function fetchTrendingMovies(): Promise<MediaItem[]> {
           backdrop: m.backdrop_path ? `${TMDB_IMG}/w1280${m.backdrop_path}` : '',
           poster: m.poster_path ? `${TMDB_IMG}/w500${m.poster_path}` : '',
           overview: m.overview || 'No description available.',
+          isAdult: Boolean(m.adult),
           streams: []
         }));
 
       if (items.length === 0) return catalogData.filter((i) => i.category === 'movie');
-      setCachedCards('trending:movie', items);
+      setCachedCards(cacheKey, items);
       return items;
     } catch (err) {
       console.error('TMDB Movies failed:', err);
@@ -170,11 +213,12 @@ export async function fetchTrendingMovies(): Promise<MediaItem[]> {
 }
 
 export async function fetchTrendingTV(): Promise<MediaItem[]> {
+  const cacheKey = `trending:tv:${adultKey()}`;
   if (!TMDB_API_KEY.trim()) return catalogData.filter((i) => i.category === 'tv');
-  const cached = getCachedCards('trending:tv');
+  const cached = getCachedCards(cacheKey);
   if (cached) return cached;
 
-  return runDeduped('trending:tv', async () => {
+  return runDeduped(cacheKey, async () => {
     try {
       const key = TMDB_API_KEY.trim();
       const settled = await Promise.allSettled([1, 2].map((p) =>
@@ -195,11 +239,12 @@ export async function fetchTrendingTV(): Promise<MediaItem[]> {
           backdrop: t.backdrop_path ? `${TMDB_IMG}/w1280${t.backdrop_path}` : '',
           poster: t.poster_path ? `${TMDB_IMG}/w500${t.poster_path}` : '',
           overview: t.overview || 'No description available.',
+          isAdult: Boolean(t.adult),
           streams: []
         }));
 
       if (items.length === 0) return catalogData.filter((i) => i.category === 'tv');
-      setCachedCards('trending:tv', items);
+      setCachedCards(cacheKey, items);
       return items;
     } catch (err) {
       console.error('TMDB TV failed:', err);
@@ -272,14 +317,16 @@ export async function fetchSportsEvents(): Promise<MediaItem[]> {
 }
 
 export async function fetchTrendingAnime(): Promise<MediaItem[]> {
-  const cached = getCachedCards('trending:anime');
+  const adult = isAdultEnabled();
+  const cacheKey = `trending:anime:${adultKey(adult)}`;
+  const cached = getCachedCards(cacheKey);
   if (cached) return cached;
 
-  return runDeduped('trending:anime', async () => {
+  return runDeduped(cacheKey, async () => {
     const query = `
-      query {
+      query ($isAdult: Boolean) {
         Page(page: 1, perPage: 40) {
-          media(type: ANIME, sort: TRENDING_DESC) {
+          media(type: ANIME, sort: TRENDING_DESC, isAdult: $isAdult) {
             id
             idMal
             title { english romaji }
@@ -288,30 +335,32 @@ export async function fetchTrendingAnime(): Promise<MediaItem[]> {
             bannerImage
             coverImage { extraLarge }
             description(asHtml: false)
+            isAdult
           }
         }
       }
     `;
 
     try {
-      const json = await withDeadline(nativePostJson(ANILIST_URL, { query }), CATALOG_TIMEOUT);
+      const json = await withDeadline(nativePostJson(ANILIST_URL, { query, variables: anilistAdultVars(adult) }), CATALOG_TIMEOUT);
       const list = json?.data?.Page?.media || [];
 
       const items = list.map((a: any) => ({
         id: `anilist-${a.id}`,
         malId: a.idMal || undefined,
-        title: a.title.english || a.title.romaji,
+        title: a.title?.english || a.title?.romaji || 'Untitled',
         category: 'anime' as MediaCategory,
         year: a.seasonYear || 2026,
         rating: a.averageScore ? (a.averageScore / 10).toFixed(1) : 'N/A',
         backdrop: a.bannerImage || a.coverImage?.extraLarge || '',
         poster: a.coverImage?.extraLarge || '',
         overview: (a.description || '').replace(/<[^>]*>?/gm, ''),
+        isAdult: Boolean(a.isAdult),
         streams: []
       }));
 
       if (items.length === 0) return catalogData.filter((i) => i.category === 'anime');
-      setCachedCards('trending:anime', items);
+      setCachedCards(cacheKey, items);
       return items;
     } catch (err) {
       console.error('AniList trending failed:', err);
@@ -321,11 +370,12 @@ export async function fetchTrendingAnime(): Promise<MediaItem[]> {
 }
 
 export async function fetchCategoryMovies(): Promise<MediaItem[]> {
-  const cached = getCachedCards('cat:movie');
+  const cacheKey = `cat:movie:${adultKey()}`;
+  const cached = getCachedCards(cacheKey);
   if (cached) return cached;
   if (!TMDB_API_KEY.trim()) return catalogData.filter((i) => i.category === 'movie');
 
-  return runDeduped('cat:movie', async () => {
+  return runDeduped(cacheKey, async () => {
     try {
       const key = TMDB_API_KEY.trim();
       const settled = await Promise.allSettled(
@@ -350,13 +400,14 @@ export async function fetchCategoryMovies(): Promise<MediaItem[]> {
             backdrop: m.backdrop_path ? `${TMDB_IMG}/w1280${m.backdrop_path}` : '',
             poster: m.poster_path ? `${TMDB_IMG}/w500${m.poster_path}` : '',
             overview: m.overview || 'No description available.',
+            isAdult: Boolean(m.adult),
             streams: []
           });
         }
       }
 
       if (items.length === 0) return catalogData.filter((i) => i.category === 'movie');
-      setCachedCards('cat:movie', items);
+      setCachedCards(cacheKey, items);
       return items;
     } catch (err) {
       console.error('Category movies failed:', err);
@@ -366,11 +417,12 @@ export async function fetchCategoryMovies(): Promise<MediaItem[]> {
 }
 
 export async function fetchCategoryTV(): Promise<MediaItem[]> {
-  const cached = getCachedCards('cat:tv');
+  const cacheKey = `cat:tv:${adultKey()}`;
+  const cached = getCachedCards(cacheKey);
   if (cached) return cached;
   if (!TMDB_API_KEY.trim()) return catalogData.filter((i) => i.category === 'tv');
 
-  return runDeduped('cat:tv', async () => {
+  return runDeduped(cacheKey, async () => {
     try {
       const key = TMDB_API_KEY.trim();
       const settled = await Promise.allSettled(
@@ -395,13 +447,14 @@ export async function fetchCategoryTV(): Promise<MediaItem[]> {
             backdrop: t.backdrop_path ? `${TMDB_IMG}/w1280${t.backdrop_path}` : '',
             poster: t.poster_path ? `${TMDB_IMG}/w500${t.poster_path}` : '',
             overview: t.overview || 'No description available.',
+            isAdult: Boolean(t.adult),
             streams: []
           });
         }
       }
 
       if (items.length === 0) return catalogData.filter((i) => i.category === 'tv');
-      setCachedCards('cat:tv', items);
+      setCachedCards(cacheKey, items);
       return items;
     } catch (err) {
       console.error('Category TV failed:', err);
@@ -411,14 +464,16 @@ export async function fetchCategoryTV(): Promise<MediaItem[]> {
 }
 
 export async function fetchCategoryAnime(): Promise<MediaItem[]> {
-  const cached = getCachedCards('cat:anime');
+  const adult = isAdultEnabled();
+  const cacheKey = `cat:anime:${adultKey(adult)}`;
+  const cached = getCachedCards(cacheKey);
   if (cached) return cached;
 
-  return runDeduped('cat:anime', async () => {
+  return runDeduped(cacheKey, async () => {
     const query = `
-      query ($page: Int) {
+      query ($page: Int, $isAdult: Boolean) {
         Page(page: $page, perPage: 50) {
-          media(type: ANIME, sort: [TRENDING_DESC, POPULARITY_DESC]) {
+          media(type: ANIME, sort: [TRENDING_DESC, POPULARITY_DESC], isAdult: $isAdult) {
             id
             idMal
             title { english romaji }
@@ -427,6 +482,7 @@ export async function fetchCategoryAnime(): Promise<MediaItem[]> {
             bannerImage
             coverImage { extraLarge }
             description(asHtml: false)
+            isAdult
           }
         }
       }
@@ -435,7 +491,7 @@ export async function fetchCategoryAnime(): Promise<MediaItem[]> {
     try {
       const settled = await Promise.allSettled(
         [1, 2].map((page) =>
-          withDeadline(nativePostJson(ANILIST_URL, { query, variables: { page } }), CATALOG_TIMEOUT)
+          withDeadline(nativePostJson(ANILIST_URL, { query, variables: { page, ...anilistAdultVars(adult) } }), CATALOG_TIMEOUT)
         )
       );
       const seen = new Set<number>();
@@ -449,20 +505,21 @@ export async function fetchCategoryAnime(): Promise<MediaItem[]> {
           items.push({
             id: `anilist-${a.id}`,
             malId: a.idMal || undefined,
-            title: a.title.english || a.title.romaji,
+            title: a.title?.english || a.title?.romaji || 'Untitled',
             category: 'anime',
             year: a.seasonYear || 2026,
             rating: a.averageScore ? (a.averageScore / 10).toFixed(1) : 'N/A',
             backdrop: a.bannerImage || a.coverImage?.extraLarge || '',
             poster: a.coverImage?.extraLarge || '',
             overview: (a.description || '').replace(/<[^>]*>?/gm, ''),
+            isAdult: Boolean(a.isAdult),
             streams: []
           });
         }
       }
 
       if (items.length === 0) return catalogData.filter((i) => i.category === 'anime');
-      setCachedCards('cat:anime', items);
+      setCachedCards(cacheKey, items);
       return items;
     } catch (err) {
       console.error('Category anime failed:', err);
@@ -492,11 +549,12 @@ export async function fetchImdbId(item: MediaItem): Promise<string | null> {
 export async function searchAllCatalog(query: string): Promise<MediaItem[]> {
   if (!query.trim()) return [];
   const results: MediaItem[] = [];
+  const adult = isAdultEnabled();
 
   const animeQuery = `
-    query ($search: String) {
+    query ($search: String, $isAdult: Boolean) {
       Page(page: 1, perPage: 25) {
-        media(type: ANIME, search: $search) {
+        media(type: ANIME, search: $search, isAdult: $isAdult) {
           id
           idMal
           title { english romaji }
@@ -505,16 +563,17 @@ export async function searchAllCatalog(query: string): Promise<MediaItem[]> {
           bannerImage
           coverImage { extraLarge }
           description(asHtml: false)
+          isAdult
         }
       }
     }
   `;
 
   const [aniRes, tmdbRes] = await Promise.allSettled([
-    withDeadline(nativePostJson(ANILIST_URL, { query: animeQuery, variables: { search: query } }), CATALOG_TIMEOUT),
+    withDeadline(nativePostJson(ANILIST_URL, { query: animeQuery, variables: { search: query, ...anilistAdultVars(adult) } }), CATALOG_TIMEOUT),
     TMDB_API_KEY.trim()
       ? withDeadline(
-          nativeFetchJson(`${TMDB_BASE}/search/multi?api_key=${TMDB_API_KEY.trim()}&query=${encodeURIComponent(query)}`),
+          nativeFetchJson(`${TMDB_BASE}/search/multi?api_key=${TMDB_API_KEY.trim()}&query=${encodeURIComponent(query)}&include_adult=${adult}`),
           CATALOG_TIMEOUT
         )
       : Promise.resolve(null)
@@ -526,13 +585,14 @@ export async function searchAllCatalog(query: string): Promise<MediaItem[]> {
       results.push({
         id: `anilist-${a.id}`,
         malId: a.idMal || undefined,
-        title: a.title.english || a.title.romaji,
+        title: a.title?.english || a.title?.romaji || 'Untitled',
         category: 'anime',
         year: a.seasonYear || 2026,
         rating: a.averageScore ? (a.averageScore / 10).toFixed(1) : 'N/A',
         backdrop: a.bannerImage || a.coverImage?.extraLarge || '',
         poster: a.coverImage?.extraLarge || '',
         overview: (a.description || '').replace(/<[^>]*>?/gm, ''),
+        isAdult: Boolean(a.isAdult),
         streams: []
       });
     }
@@ -552,6 +612,7 @@ export async function searchAllCatalog(query: string): Promise<MediaItem[]> {
         backdrop: m.backdrop_path ? `${TMDB_IMG}/w1280${m.backdrop_path}` : '',
         poster: m.poster_path ? `${TMDB_IMG}/w500${m.poster_path}` : '',
         overview: m.overview || '',
+        isAdult: Boolean(m.adult),
         streams: []
       });
     }
@@ -706,7 +767,7 @@ async function fetchAnimeEpisodes(item: MediaItem): Promise<EpisodeInfo[]> {
         const searchJson = await nativeFetchJson(
           `${TMDB_BASE}/search/tv?api_key=${key}&query=${encodeURIComponent(baseTitle)}`
         );
-        const match = (searchJson.results || [])[0];
+        const match = pickAnimeHit(searchJson.results, baseTitle);
         if (match?.id) {
           const seasonJson = await nativeFetchJson(
             `${TMDB_BASE}/tv/${match.id}/season/${detectedSeason}?api_key=${key}`
@@ -878,11 +939,12 @@ export async function fetchLiveTV(): Promise<MediaItem[]> {
  * and any failure, gives [] so one bad seed never breaks the row.
  */
 export async function fetchSeedRecommendations(item: MediaItem): Promise<MediaItem[]> {
+  const adult = isAdultEnabled();
   const tmdb = item.id.match(/^tmdb-(movie|tv)-(\d+)$/);
   if (tmdb) {
     if (!TMDB_API_KEY.trim()) return [];
     const type = tmdb[1] as 'movie' | 'tv';
-    const cacheKey = `recs:${item.id}`;
+    const cacheKey = `recs:${item.id}:${adultKey(adult)}`;
     const cached = getCachedCards(cacheKey);
     if (cached) return cached;
 
@@ -891,7 +953,7 @@ export async function fetchSeedRecommendations(item: MediaItem): Promise<MediaIt
         const url = `${TMDB_BASE}/${type}/${tmdb[2]}/recommendations?api_key=${TMDB_API_KEY.trim()}`;
         const json = await withDeadline(nativeFetchJson(url), CATALOG_TIMEOUT);
         const items: MediaItem[] = (json?.results || [])
-          .filter((m: any) => m?.id)
+          .filter((m: any) => m?.id && (adult || !m.adult))
           .map((m: any) => ({
             id: `tmdb-${type}-${m.id}`,
             title: type === 'movie' ? m.title : m.name,
@@ -901,6 +963,7 @@ export async function fetchSeedRecommendations(item: MediaItem): Promise<MediaIt
             backdrop: m.backdrop_path ? `${TMDB_IMG}/w1280${m.backdrop_path}` : '',
             poster: m.poster_path ? `${TMDB_IMG}/w500${m.poster_path}` : '',
             overview: m.overview || 'No description available.',
+            isAdult: Boolean(m.adult),
             streams: []
           }));
         setCachedCards(cacheKey, items);
@@ -915,7 +978,7 @@ export async function fetchSeedRecommendations(item: MediaItem): Promise<MediaIt
   const anilistId = item.id.startsWith('anilist-') ? Number(item.id.replace(/^anilist-/, '')) : NaN;
   if (!Number.isFinite(anilistId)) return [];
 
-  const cacheKey = `recs:${item.id}`;
+  const cacheKey = `recs:${item.id}:${adultKey(adult)}`;
   const cached = getCachedCards(cacheKey);
   if (cached) return cached;
 
@@ -934,6 +997,7 @@ export async function fetchSeedRecommendations(item: MediaItem): Promise<MediaIt
                 bannerImage
                 coverImage { extraLarge }
                 description(asHtml: false)
+                isAdult
               }
             }
           }
@@ -946,7 +1010,7 @@ export async function fetchSeedRecommendations(item: MediaItem): Promise<MediaIt
       const nodes = json?.data?.Media?.recommendations?.nodes || [];
       const items: MediaItem[] = nodes
         .map((n: any) => n?.mediaRecommendation)
-        .filter((a: any) => a?.id)
+        .filter((a: any) => a?.id && (adult || !a.isAdult))
         .map((a: any) => ({
           id: `anilist-${a.id}`,
           malId: a.idMal || undefined,
@@ -957,6 +1021,7 @@ export async function fetchSeedRecommendations(item: MediaItem): Promise<MediaIt
           backdrop: a.bannerImage || a.coverImage?.extraLarge || '',
           poster: a.coverImage?.extraLarge || '',
           overview: (a.description || '').replace(/<[^>]*>?/gm, ''),
+          isAdult: Boolean(a.isAdult),
           streams: []
         }));
       setCachedCards(cacheKey, items);
@@ -966,4 +1031,62 @@ export async function fetchSeedRecommendations(item: MediaItem): Promise<MediaIt
       return [];
     }
   });
+}
+
+const HANIME_INDEX_URL = 'hanime-index.json';
+const HANIME_INDEX_TTL = 6 * 60 * 60 * 1000;
+let hanimeIndexAt = 0;
+let hanimeInflight: Promise<boolean> | null = null;
+
+/**
+ * The index ships next to the page, so it is read by the page itself, resolved against the page URL. It must not go
+ * through nativeFetchJson: that hands the string to the host's HttpClient, which rejects a relative URI ("An invalid
+ * request URI was provided"). If the in-page read fails on an http(s) origin, the host is tried with the absolute URL.
+ */
+async function loadHanimeIndexFile(): Promise<unknown> {
+  const url = new URL(HANIME_INDEX_URL, document.baseURI).href;
+  let res: Response;
+  try {
+    res = await fetch(url);
+  } catch (err) {
+    if (!/^https?:/i.test(url)) throw new Error(`Could not read ${url}: ${String(err)}`);
+    return nativeFetchJson(url);
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    // Servers fall back to index.html for a path they do not have, so HTML here means the file is not being served.
+    throw new Error(`${url} did not return JSON (got ${text.trimStart().startsWith('<') ? 'an HTML page' : 'invalid data'}). Is hanime-index.json in the served folder (e.g. public/)?`);
+  }
+}
+
+/** Loads the index at most once per 6h. Never throws: a miss simply leaves hanime sources off. */
+export function ensureHanimeIndex(): Promise<boolean> {
+  if (hanimeIndexAt && Date.now() - hanimeIndexAt < HANIME_INDEX_TTL) return Promise.resolve(true);
+  if (hanimeInflight) return hanimeInflight;
+
+  hanimeInflight = (async () => {
+    try {
+      const rows = await withDeadline(loadHanimeIndexFile(), CATALOG_TIMEOUT);
+      if (!Array.isArray(rows) || rows.length === 0) return false;
+      setHanimeIndex(rows as HanimeEntry[]);
+      hanimeIndexAt = Date.now();
+      return true;
+    } catch (err) {
+      console.error('Hanime index failed:', err);
+      return false;
+    } finally {
+      hanimeInflight = null;
+    }
+  })();
+
+  return hanimeInflight;
+}
+
+export function clearHanimeCache(): void {
+  hanimeIndexAt = 0;
+  hanimeInflight = null;
+  clearHanimeIndex();
 }

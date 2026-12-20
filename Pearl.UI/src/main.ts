@@ -10,6 +10,9 @@ import {
   fetchSportsEvents,
   fetchLiveTV,
   searchAllCatalog,
+  clearCardCaches,
+  clearHanimeCache,
+  isAdultEnabled,
   fetchSeasonEpisodes,
   fetchTvSeasons,
   type EpisodeInfo
@@ -27,13 +30,19 @@ import {
   getWatchHistoryEntry,
   getWatchHistorySorted,
   isAdShieldEnabled,
+  getLastSource,
+  getResumePositionSeconds,
   isEpisodeWatched,
   isFavorite,
   markEpisodeWatched,
   recordWatchProgress,
+  rememberLastSource,
+  RESUME_MIN_SECONDS,
   setAdShieldEnabled,
+  setAdultEnabled,
   toggleEpisodeWatched,
   toggleFavorite,
+  type LastSource,
   type WatchHistoryEntry,
   type WatchedEpisodeProgress
 } from './storage';
@@ -106,6 +115,8 @@ const CATALOG_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
 interface CatalogCachePayload {
   savedAt: number;
+  /** The "Include 18+ Content" setting the lists were fetched under; a cache from the other setting is ignored. */
+  adult?: boolean;
   movies: MediaItem[];
   anime: MediaItem[];
   tv: MediaItem[];
@@ -132,6 +143,10 @@ function readCatalogCache(): CatalogCachePayload | null {
       return null;
     }
 
+    if (Boolean(parsed.adult) !== isAdultEnabled()) {
+      return null;
+    }
+
     return {
       savedAt: parsed.savedAt,
       movies: parsed.movies,
@@ -148,6 +163,7 @@ function writeCatalogCache(data: Omit<CatalogCachePayload, 'savedAt'>): void {
   try {
     const payload: CatalogCachePayload = {
       savedAt: Date.now(),
+      adult: isAdultEnabled(),
       ...data,
     };
     localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify(payload));
@@ -345,6 +361,37 @@ function setSettingsStatus(text: string): void {
   if (el) el.textContent = text;
 }
 
+/**
+ * Persists the "Include 18+ Content" choice, then drops every cached list fetched under the old value (in-memory card
+ * caches, the saved catalog and the loaded rows) and reloads the catalogs. Returns false, changing nothing, when the
+ * value could not be stored.
+ */
+async function applyAdultContentChange(on: boolean): Promise<boolean> {
+  if (!setAdultEnabled(on)) return false;
+
+  clearCardCaches();
+  if (!on) clearHanimeCache(); // free the index; hanime sources are only offered while 18+ is on
+  try {
+    localStorage.removeItem(CATALOG_CACHE_KEY);
+  } catch {
+    // Storage unavailable: the in-memory lists are still cleared below.
+  }
+  moviesCache = [];
+  tvCache = [];
+  animeCache = [];
+
+  try {
+    await loadTrendingCatalogs();
+  } catch (err) {
+    console.error('Catalog reload failed:', err);
+  }
+
+  // Search results and category rows are rebuilt from the fresh lists. (The Settings tab is left alone; refreshCatalogView
+  // would only re-render it, and the catalog tabs re-render when opened.)
+  if (activeCategory !== 'settings') void refreshCatalogView();
+  return true;
+}
+
 function renderSettingsView(): void {
   window.clearTimeout(settingsConfirmTimer);
   heroBanner.style.display = 'none';
@@ -432,6 +479,13 @@ function renderSettingsView(): void {
         checkbox('settings-ad-shield', isAdShieldEnabled())
       )}
 
+      ${group('Content')}
+      ${row(
+        'Include 18+ Content',
+        'Include adult-rated titles in search results and anime lists. Off by default.',
+        checkbox('settings-adult-content', isAdultEnabled())
+      )}
+
       ${group('Watch history')}
       ${row(
         'Record watch history',
@@ -492,8 +546,24 @@ function renderSettingsView(): void {
     setSettingsStatus(on ? 'Ad & Tracker Shield is on.' : 'Ad & Tracker Shield is off.');
   });
 
+  document.getElementById('settings-adult-content')?.addEventListener('change', async (e) => {
+    const input = e.target as HTMLInputElement;
+    const on = input.checked;
+    input.disabled = true;
+    setSettingsStatus('Updating catalog...');
+    const saved = await applyAdultContentChange(on);
+    input.disabled = false;
+    if (!saved) {
+      input.checked = !on;
+      setSettingsStatus('Could not save this setting to storage.');
+      return;
+    }
+    setSettingsStatus(on ? '18+ content is included.' : '18+ content is hidden.');
+  });
+
   document.getElementById('settings-reset')?.addEventListener('click', () => {
     const ok = commitSettings({ ...DEFAULT_SETTINGS });
+    if (isAdultEnabled()) void applyAdultContentChange(false);
     setAdShieldEnabled(true);
     syncAdShieldToHost();
     renderShield();
@@ -1045,12 +1115,17 @@ function historyProgressPct(entry: WatchHistoryEntry): number {
   return Math.max(2, Math.min(100, (watched / duration) * 100));
 }
 
+/** With "Include 18+ Content" off, titles flagged 18+ are hidden from Home, Favorites and Watch History. They stay saved. */
+function isShowable(item: MediaItem): boolean {
+  return isAdultEnabled() || !item.isAdult;
+}
+
 function buildContinueWatching(): { items: MediaItem[]; progress: Map<string, number> } {
   const items: MediaItem[] = [];
   const progress = new Map<string, number>();
   const seen = new Set<string>();
   for (const entry of getWatchHistorySorted()) {
-    if (seen.has(entry.item.id)) continue;
+    if (seen.has(entry.item.id) || !isShowable(entry.item)) continue;
     seen.add(entry.item.id);
     items.push(entry.item);
     const pct = historyProgressPct(entry);
@@ -1103,7 +1178,7 @@ function buildNewPicks(taken: Set<string>): MediaItem[] {
         .filter((item) => {
           const key = mediaKey(item);
           if (taken.has(item.id) || (key !== null && taken.has(key))) return false;
-          if (seen.has(item.id) || !(item.poster || item.backdrop)) return false;
+          if (seen.has(item.id) || !(item.poster || item.backdrop) || !isShowable(item)) return false;
           return !onlyRecent || num(item.year) >= thisYear - 1;
         })
         .map((item) => ({ item, score: scoreOf(item) }))
@@ -1281,7 +1356,7 @@ async function refreshCatalogView() {
       carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">No Live TV channels available.</p>`;
     }
   } else if (activeCategory === 'favorites') {
-    const allFavs = getFavorites();
+    const allFavs = getFavorites().filter(isShowable);
     if (allFavs.length === 0) {
       carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">No favorites yet. Click ♥ on any card to save it here.</p>`;
       return;
@@ -1307,7 +1382,7 @@ async function refreshCatalogView() {
     );
   } else if (activeCategory === 'history') {
     const historyEntries = getWatchHistorySorted();
-    const allHistoryItems = historyEntries.map((entry) => entry.item);
+    const allHistoryItems = historyEntries.map((entry) => entry.item).filter(isShowable);
     if (allHistoryItems.length === 0) {
       carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">No watch history yet. Start watching to track progress.</p>`;
       return;
@@ -1630,9 +1705,12 @@ function createEpisodeCard(
   return card;
 }
 
+let lastDetailHistoryMode = false; // the detail page currently / last open was the Continue Watching (history) one
+
 async function openDetailModal(item: MediaItem, options?: { historyMode?: boolean }) {
   const session = ++modalSession;
   const historyMode = Boolean(options?.historyMode);
+  lastDetailHistoryMode = historyMode;
   const historyEntry: WatchHistoryEntry | undefined = historyMode
     ? getWatchHistoryEntry(item.id)
     : undefined;
@@ -1657,7 +1735,7 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
           <button type="button" id="detail-play-btn" class="btn-primary detail-play-btn" disabled>▶ Play</button>
           ${
             historyMode
-              ? ''
+              ? `<button type="button" id="detail-goto-btn" class="detail-goto-btn" title="Open the full page for this title">Go to page</button>`
               : `<button type="button" id="detail-fav-btn" class="detail-fav-btn${isFavorite(item.id) ? ' active' : ''}" aria-pressed="${isFavorite(item.id)}" title="${isFavorite(item.id) ? 'Remove from Favorites' : 'Add to Favorites'}"><span class="detail-fav-icon" aria-hidden="true">♥</span><span class="detail-fav-label">${isFavorite(item.id) ? 'Favorited' : 'Add to Favorites'}</span></button>`
           }
         </div>
@@ -1719,10 +1797,28 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
     detailFavoritesChanged = true;
   });
 
-  // Play / Resume launches the top-ranked link already listed for the selected episode: it clicks that row, so it
-  // goes through the exact same startPlayback handler as picking the stream by hand.
+  // Stream rows currently listed for the selected episode, in display order, and the row element of each. Play /
+  // Resume and episode-card clicks launch one of these by clicking its row, so they go through the exact same
+  // startPlayback handler as picking the stream by hand.
+  let renderedStreams: StreamingSource[] = [];
+  const rowFor = new Map<StreamingSource, HTMLElement>();
+  let streamsComplete = false; // true once the torrent search has finished too
+  let pendingAutoPlayKey: string | null = null; // episode whose card was clicked and is waiting for its links
+
+  const pickPreferred = () =>
+    choosePreferredStream(renderedStreams, getLastSource(item.id), streamsComplete, pearlSettings.sourceMode);
+
+  // Play / Resume: the source last used if it is listed, else the best one (Vidrift -> VidLink -> VidSrc -> rest).
   playBtn?.addEventListener('click', () => {
-    streamList.querySelector<HTMLElement>('.source-row')?.click();
+    const pick = pickPreferred() ?? renderedStreams[0];
+    (pick ? rowFor.get(pick) : streamList.querySelector<HTMLElement>('.source-row'))?.click();
+  });
+
+  // Continue Watching -> the full page (all seasons, favorites button). Same openDetailModal the cards use; the Back
+  // button still returns to the row / tab this page was opened from.
+  document.getElementById('detail-goto-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    void openDetailModal(item, { historyMode: false });
   });
   const episodeGrid = document.getElementById('episode-grid');
   const seasonBar = document.getElementById('season-bar');
@@ -1776,6 +1872,9 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
       playBtn.textContent = savedSeconds > HISTORY_START_MARK_SECONDS ? '▶ Resume' : '▶ Play';
     }
     rerenderStreams = null; // the previous episode's rows are gone; the filter button must not rerender them
+    renderedStreams = [];
+    rowFor.clear();
+    streamsComplete = false;
     streamList.innerHTML = `<p style="color: var(--text-muted); font-size: 0.9rem;">Finding streams...</p>`;
     updateAudioSubButton();
 
@@ -1812,7 +1911,23 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
       const visibleStreams = orderStreamsBySourcePreference(applyStreamFilter(modeStreams));
       streamList.innerHTML = '';
 
+      renderedStreams = visibleStreams;
+      rowFor.clear();
+
+      // A clicked episode card plays as soon as the right stream is on the list (see choosePreferredStream).
+      const autoPlayIfRequested = () => {
+        if (pendingAutoPlayKey !== `${streamSeason}:${streamEpisode}`) return;
+        const pick = pickPreferred();
+        if (pick) {
+          pendingAutoPlayKey = null;
+          rowFor.get(pick)?.click();
+        } else if (streamsComplete) {
+          pendingAutoPlayKey = null; // nothing to play
+        }
+      };
+
       if (visibleStreams.length === 0) {
+        autoPlayIfRequested();
         if (playBtn) playBtn.disabled = true;
         streamList.innerHTML = `<p style="color: var(--text-muted); font-size: 0.9rem;">No streams match this filter.</p>`;
         return;
@@ -1850,8 +1965,10 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
           }
         });
         streamList.appendChild(row);
+        rowFor.set(stream, row);
       });
       if (playBtn) playBtn.disabled = false;
+      autoPlayIfRequested();
     };
 
     const embedStreams = await getEmbedStreamsWithVidrift(item, streamSeason, streamEpisode);
@@ -1864,7 +1981,9 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
     if (isStale(gen)) return;
 
     const allStreams = [...embedStreams, ...outOfBoxStreams];
+    streamsComplete = true;
     if (allStreams.length === 0) {
+      pendingAutoPlayKey = null;
       streamList.innerHTML = `<p style="color: var(--text-muted); font-size: 0.9rem;">No streams found for this episode.</p>`;
       return;
     }
@@ -1903,9 +2022,28 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
     loadStreamsForSelection();
   };
 
+  // Continue Watching: clicking an episode card plays it right away (the source last used, else the best one). On
+  // the full page a click still only selects the episode so its links can be browsed.
+  const selectEpisodeAndPlay = (ep: EpisodeInfo) => {
+    const key = `${ep.season}:${ep.episode}`;
+    if (lastLoadedEpisodeKey === key && renderedStreams.length > 0) {
+      const pick = pickPreferred();
+      if (pick) {
+        rowFor.get(pick)?.click();
+        return;
+      }
+      pendingAutoPlayKey = key; // waiting for the torrent links; the final render launches it
+      return;
+    }
+    pendingAutoPlayKey = key;
+    selectEpisode(ep);
+  };
+
   const getFilteredEpisodesForSeason = (seasonNum: number, rawEpisodes: EpisodeInfo[]): EpisodeInfo[] => {
     const sorted = [...rawEpisodes].sort((a, b) => (a.season - b.season) || (a.episode - b.episode));
-    if (!historyMode) return sorted;
+    // Continue Watching lists every episode (watched ones carry the green check). Only when the show's episode list
+    // is unavailable does it fall back to rebuilding the watched ones from the saved history below.
+    if (!historyMode || sorted.length > 0) return sorted;
 
     const entry = getWatchHistoryEntry(item.id);
     if (!entry) return [];
@@ -1947,14 +2085,54 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
       return;
     }
 
-    if (!episodes.some((e) => e.episode === selectedEpisode)) selectedEpisode = episodes[0].episode;
+    if (!episodes.some((e) => e.episode === selectedEpisode)) {
+      // Finished the last episode of this season: land on its last one rather than jumping back to episode 1.
+      const last = episodes[episodes.length - 1];
+      selectedEpisode = historyMode && selectedEpisode > last.episode ? last.episode : episodes[0].episode;
+    }
 
     const entry = getWatchHistoryEntry(item.id);
     const frag = document.createDocumentFragment();
-    episodes.forEach((ep) => {
-      const progress = entry?.episodes?.[episodeProgressKey(ep.season, ep.episode)];
-      frag.appendChild(createEpisodeCard(item, ep, selectEpisode, progress));
-    });
+
+    // Continue Watching splits the (already season-filtered) list into "Watched" and "All episodes", each under a
+    // labelled divider. Watched = started or marked watched. A card appears in both groups, and a click on either
+    // selects the same episode.
+    const groupHead = (label: string, count: number, kind: 'watched' | 'all') => {
+      const head = document.createElement('div');
+      head.className = `episode-group-head ${kind}`;
+      head.setAttribute('role', 'heading');
+      head.setAttribute('aria-level', '4');
+      const text = document.createElement('span');
+      text.className = 'episode-group-label';
+      text.textContent = label;
+      const badge = document.createElement('span');
+      badge.className = 'episode-group-count';
+      badge.textContent = String(count);
+      const rule = document.createElement('span');
+      rule.className = 'episode-group-rule';
+      rule.setAttribute('aria-hidden', 'true');
+      head.append(text, badge, rule);
+      return head;
+    };
+    const addCards = (list: EpisodeInfo[]) =>
+      list.forEach((ep) => {
+        const progress = entry?.episodes?.[episodeProgressKey(ep.season, ep.episode)];
+        frag.appendChild(createEpisodeCard(item, ep, historyMode ? selectEpisodeAndPlay : selectEpisode, progress));
+      });
+
+    if (historyMode) {
+      const watched = episodes.filter(
+        (ep) =>
+          Number(entry?.episodes?.[episodeProgressKey(ep.season, ep.episode)]?.secondsWatched ?? 0) > 0 ||
+          isEpisodeWatched(item.category, item.id, ep.season, ep.episode)
+      );
+      if (watched.length > 0) {
+        frag.appendChild(groupHead('Watched', watched.length, 'watched'));
+        addCards(watched);
+      }
+      frag.appendChild(groupHead('All episodes', episodes.length, 'all'));
+    }
+    addCards(episodes);
     episodeGrid.appendChild(frag);
 
     markActiveEpisode();
@@ -1967,6 +2145,10 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
     // old episode's links so they can't be filtered or clicked while the new season's episodes load.
     loadGeneration++;
     rerenderStreams = null;
+    renderedStreams = [];
+    rowFor.clear();
+    streamsComplete = false;
+    pendingAutoPlayKey = null;
     streamList.innerHTML = '';
     if (episodeGrid) episodeGrid.innerHTML = `<p class="episode-status">Loading episodes...</p>`;
 
@@ -1988,18 +2170,30 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
     }
   };
 
+  // Where to continue: the last-watched episode, or the one after it when that one is finished.
+  const resolveResumeTarget = (): { season: number; episode: number } | null => {
+    if (!historyEntry) return null;
+    const season = Math.max(1, Number(historyEntry.lastSeason) || 1);
+    const episode = Math.max(1, Number(historyEntry.lastEpisode) || 1);
+    return isEpisodeWatched(item.category, item.id, season, episode) ? { season, episode: episode + 1 } : { season, episode };
+  };
+
   const initSeries = async () => {
     let seasonsList: { number: number; name?: string }[] = [{ number: 1, name: 'Season 1' }];
+    let haveFullSeasonList = false;
 
     if (item.category === 'tv') {
       const seasons = await fetchTvSeasons(item);
       if (session !== modalSession) return;
       if (seasons.length > 0) {
         seasonsList = seasons;
+        haveFullSeasonList = true;
       }
     }
 
-    if (historyMode) {
+    // With the show's real season list, Continue Watching offers every season. Only without one (anime, or the
+    // lookup failed) does it fall back to the seasons found in the watch history.
+    if (historyMode && !haveFullSeasonList) {
       const watchedSeasonsSet = new Set<number>();
       for (const ep of Object.values(historyEntry?.episodes || {})) {
         if (Number(ep.secondsWatched ?? 0) > 0) {
@@ -2035,7 +2229,9 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
       return;
     }
 
-    selectedSeason = seasonsList[0].number;
+    const resume = historyMode ? resolveResumeTarget() : null;
+    selectedSeason = resume && seasonsList.some((s) => s.number === resume.season) ? resume.season : seasonsList[0].number;
+    if (resume && resume.season === selectedSeason) selectedEpisode = resume.episode;
     if (seasonSelect) {
       // Swipeable season pills drive the (hidden) select, so the selection logic below stays unchanged.
       const syncSeasonPills = () => {
@@ -2104,6 +2300,7 @@ let allowProgressReset = false; // true only after an explicit restart of the cu
 // Embed fallback: most embed providers (Vidrift, VidSrc, autoembed, ...) are cross-origin iframes that never
 // report their playback position, so for those we count the time the embed is actually open instead.
 let embedFallbackBaseSeconds = 0; // progress already saved for this episode when playback started
+let currentResumeSeconds = 0; // position this playback session started from (0 = from the beginning)
 let embedFallbackElapsedMs = 0; // time the embed has been open this session
 let embedFallbackLastTick = 0;
 let embedReportedPosition = false; // true once the embed sends real position events -> fallback turns off
@@ -2197,8 +2394,60 @@ function getVidriftSource(item: MediaItem, season: number, episode: number): Str
   };
 }
 
-// Built-in sources (Vidrift, VidSrc) are listed ahead of the saved ones. The name is historical: every caller
-// that needs "all embed sources for this episode" goes through here.
+// Most successful embeds first, in this order: Vidrift, VidLink, VidSrc. Everything else keeps its relative order
+// after them. Matched on the label or host, so saved / default entries and mirrors are ranked too.
+const EMBED_PREFERENCE = [/vidrift/i, /vidlink/i, /vidsrc/i];
+
+function embedPreferenceRank(stream: StreamingSource): number {
+  let host = '';
+  try {
+    host = new URL(stream.magnetOrURL).hostname;
+  } catch {
+    // not a URL (magnet link): ranked last
+  }
+  const rank = EMBED_PREFERENCE.findIndex((re) => re.test(`${stream.label} ${host}`));
+  return rank === -1 ? EMBED_PREFERENCE.length : rank;
+}
+
+function orderEmbedsByPreference(streams: StreamingSource[]): StreamingSource[] {
+  return streams
+    .map((stream, index) => ({ stream, index, rank: embedPreferenceRank(stream) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((x) => x.stream);
+}
+
+function sourceProviderName(stream: StreamingSource): string {
+  return stream.label.split(' • ')[0].trim();
+}
+
+/**
+ * Which listed stream a card click / Play should launch. `streams` is the list as displayed (already ordered
+ * Vidrift -> VidLink -> VidSrc, then the rest). The source last played wins when it is on the list; otherwise the best
+ * one, i.e. the top. Returns null when the right answer has not arrived yet: torrent links only come with the full
+ * list, so a torrent preference (last played, or Settings) waits for it.
+ */
+function choosePreferredStream(
+  streams: StreamingSource[],
+  last: LastSource | null,
+  complete: boolean,
+  sourceMode: string,
+  kindOf: (s: StreamingSource) => LastSource['kind'] = classifyStreamKind
+): StreamingSource | null {
+  if (streams.length === 0) return null;
+  const wantsTorrent = last ? last.kind === 'torrent' : sourceMode === 'torrent';
+  if (wantsTorrent) {
+    if (!complete) return null;
+    return streams.find((s) => kindOf(s) === 'torrent') ?? streams[0];
+  }
+  if (last) {
+    const same = streams.find((s) => kindOf(s) === last.kind && sourceProviderName(s) === last.provider);
+    if (same) return same;
+  }
+  return streams[0];
+}
+
+// Built-in sources (Vidrift, VidSrc) are merged with the saved / default ones, then ordered Vidrift -> VidLink ->
+// VidSrc. The name is historical: every caller that needs "all embed sources for this episode" goes through here.
 async function getEmbedStreamsWithVidrift(
   item: MediaItem,
   season: number,
@@ -2213,11 +2462,11 @@ async function getEmbedStreamsWithVidrift(
   const extras = [getVidriftSource(item, season, episode), vidsrc].filter(
     (src): src is StreamingSource => src !== null
   );
-  if (extras.length === 0) return streams;
+  if (extras.length === 0) return orderEmbedsByPreference(streams);
   // A built-in source wins over a same-URL entry from the default/saved list: it carries the resume position,
   // ds_lang (VidSrc) and fs=parent (Vidrift), which the plain template entry lacks.
   const extraUrls = new Set(extras.map((e) => bare(e.magnetOrURL)));
-  return [...extras, ...streams.filter((s) => !extraUrls.has(bare(s.magnetOrURL)))];
+  return orderEmbedsByPreference([...extras, ...streams.filter((s) => !extraUrls.has(bare(s.magnetOrURL)))]);
 }
 
 // ---------------------------------------------------------------------------
@@ -2236,7 +2485,6 @@ const VIDSRC_AVAILABILITY_TTL_MS = 5 * 60 * 1000; // the info endpoint is cached
 const VIDSRC_UNKNOWN_TTL_MS = 30 * 1000;
 // Same threshold as storage.ts RESET_TICK_SECONDS: a player that is (re)starting reports ~0-2s.
 const VIDSRC_MIN_PROGRESS_SECONDS = 2;
-const VIDSRC_RESUME_TAIL_SECONDS = 15; // this close to the end, start over instead of resuming
 let vidsrcAdvanceKey = ''; // episode a 'completed' auto-advance was already started for (completed can repeat)
 let embedEpisodeConfirmed = false; // true once the embed has reported the S/E Pearl opened it on (see syncInPlayerEpisode)
 
@@ -2342,17 +2590,6 @@ export async function checkVidsrcAvailability(
   return value;
 }
 
-/** Saved position to resume from, or 0 to start at the beginning (nothing real saved, finished, or near the end). */
-function vidsrcResumeSeconds(item: MediaItem, season: number, episode: number): number {
-  const ep = getWatchHistoryEntry(item.id)?.episodes?.[episodeProgressKey(season, episode)];
-  if (!ep || ep.completed) return 0;
-  const seconds = Math.floor(Number(ep.secondsWatched) || 0);
-  if (seconds <= VIDSRC_MIN_PROGRESS_SECONDS) return 0; // the 2s "started" mark is not progress
-  const duration = Number(ep.durationSeconds) || 0;
-  if (duration > 0 && seconds >= duration - VIDSRC_RESUME_TAIL_SECONDS) return 0;
-  return seconds;
-}
-
 /**
  * Nothing in the catalog layer sets tmdbId / imdbId on a MediaItem, so those fields are normally empty and the
  * ids live in item.id ("tmdb-movie-123", "tmdb-tv-456", or a bare "tt0123456"). Explicit fields win when present.
@@ -2378,8 +2615,9 @@ async function getVidsrcSource(item: MediaItem, season: number, episode: number)
     return null; // VidSrc has no anime endpoint
   }
 
+  // No startAt here: the resume position is applied when the embed loads (appendResumeParam), so Reload and
+  // Next Source use the position at that moment, not the one from when this list was built.
   const url = buildVidsrcEmbedUrl(req, {
-    startAt: vidsrcResumeSeconds(item, season, episode),
     dsLang: pearlSettings.subtitleLanguage === 'any' ? undefined : pearlSettings.subtitleLanguage
   });
   if (!url) return null;
@@ -2396,20 +2634,108 @@ async function getVidsrcSource(item: MediaItem, season: number, episode: number)
   };
 }
 
-/** Re-applies the latest saved position to a VidSrc URL, so Reload / Next Source resume where playback really was. */
-function withFreshVidsrcResume(stream: StreamingSource): string {
-  const base = currentBaseItem ?? currentPlayItem;
-  if (!base || !isVidsrcStream(stream)) return stream.magnetOrURL;
+// ---------------------------------------------------------------------------
+// Resume position for embeds
+// ---------------------------------------------------------------------------
+
+// Providers whose embed URL accepts a start time. Only list a provider whose docs name the parameter: an unknown
+// parameter is ignored at best, and can break the embed at worst. Everything not listed is left untouched.
+//   vidsrc:  https://vidsrc.sh/vidsrc/docs/  ->  startAt (seconds)
+//   vidlink: https://vidlink.pro             ->  startAt (seconds). The player's own saved progress wins over it, so it
+//            only decides where a first visit (or another device) starts.
+// Vidrift has no URL parameter: it takes a `vidrift:resume` message once the iframe has loaded (sendResumeToVidrift).
+const RESUME_PARAM_PROVIDERS: Record<string, { param: string; hosts: string[] }> = {
+  vidsrc: { param: 'startAt', hosts: ['vidsrc.sh'] },
+  vidlink: { param: 'startAt', hosts: ['vidlink.pro'] }
+};
+
+// Vidrift resume, sent once when the iframe that was just loaded fires `load` (docs: safe before the video is ready).
+let pendingVidriftResume: { stream: StreamingSource; seconds: number } | null = null;
+
+/**
+ * Adds the provider's start-time parameter to an embed URL. Returns the URL unchanged when the provider has no
+ * known parameter, the URL already carries one, or there is nothing worth resuming (10s or less). The URL host must
+ * belong to the provider too, so a custom source that merely shares its name is never touched.
+ */
+function appendResumeParam(sourceId: string, url: string, resumeSeconds: number): string {
+  const provider = RESUME_PARAM_PROVIDERS[sourceId.trim().toLowerCase().replace(/\.sh$/, '')];
+  if (!provider || !(resumeSeconds > RESUME_MIN_SECONDS)) return url;
   try {
-    const url = new URL(stream.magnetOrURL);
-    const resume = vidsrcResumeSeconds(base, currentPlaySeason, currentPlayEpisode);
-    if (resume > 0) url.searchParams.set('startAt', String(resume));
-    else url.searchParams.delete('startAt');
-    return url.toString();
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    if (!provider.hosts.some((h) => host === h || host.endsWith(`.${h}`))) return url;
+    if (u.searchParams.has(provider.param)) return url;
+    u.searchParams.set(provider.param, String(Math.floor(resumeSeconds)));
+    return u.toString();
   } catch {
-    return stream.magnetOrURL;
+    return url;
   }
 }
+
+function isVidlinkStream(stream: StreamingSource | null): boolean {
+  if (!stream) return false;
+  try {
+    const host = new URL(stream.magnetOrURL).hostname.toLowerCase();
+    return host === 'vidlink.pro' || host.endsWith('.vidlink.pro');
+  } catch {
+    return false;
+  }
+}
+
+/** Where a (re)load of the current embed should start. Read fresh each time so Reload / Next Source keep up. */
+function embedResumeSeconds(): number {
+  const base = currentBaseItem ?? currentPlayItem;
+  if (!base) return 0;
+  // After an explicit restart the saved value is stale until new progress overwrites it: trust the live position.
+  if (allowProgressReset) {
+    const live = Math.floor(lastKnownPlaybackSeconds);
+    return live > RESUME_MIN_SECONDS ? live : 0;
+  }
+  return getResumePositionSeconds(base.id, currentPlaySeason, currentPlayEpisode);
+}
+
+const RESUME_HINT_VISIBLE_MS = 12000;
+let resumeHintTimer: number | undefined;
+
+const resumeHintEl = document.createElement('div');
+resumeHintEl.id = 'resume-hint';
+resumeHintEl.style.cssText =
+  'display:none;align-items:center;gap:8px;margin:4px 0 0;padding:2px 10px;border-radius:999px;' +
+  'font-size:0.75rem;color:var(--text-muted);background:rgba(255,255,255,0.08);width:fit-content;';
+const resumeHintText = document.createElement('span');
+const btnResumeRestart = document.createElement('button');
+btnResumeRestart.type = 'button';
+btnResumeRestart.className = btnPlayerMode?.className ?? '';
+btnResumeRestart.textContent = 'Restart from 0:00';
+btnResumeRestart.title = 'Start this one over from the beginning';
+resumeHintEl.append(resumeHintText, btnResumeRestart);
+hudStats.insertAdjacentElement('afterend', resumeHintEl);
+
+function hideResumeHint(): void {
+  if (resumeHintTimer !== undefined) {
+    window.clearTimeout(resumeHintTimer);
+    resumeHintTimer = undefined;
+  }
+  resumeHintEl.style.display = 'none';
+}
+
+/**
+ * `applied` = Pearl actually started playback there; otherwise the provider cannot take a start time, so just tell them.
+ * `canRestart` = "Restart from 0:00" really works for this player (VidLink keeps its own saved progress, which a
+ * reload cannot clear, so it only gets the hint).
+ */
+function showResumeHint(seconds: number, applied: boolean, canRestart: boolean = applied): void {
+  hideResumeHint();
+  if (!(seconds > RESUME_MIN_SECONDS)) return;
+  resumeHintText.textContent = applied
+    ? `Resume at ${formatWatchDuration(seconds)}`
+    : `You left off at ${formatWatchDuration(seconds)}`;
+  btnResumeRestart.style.display = applied && canRestart ? '' : 'none';
+  resumeHintEl.style.display = 'inline-flex';
+  resumeHintTimer = window.setTimeout(hideResumeHint, RESUME_HINT_VISIBLE_MS);
+}
+
+btnResumeRestart.addEventListener('click', () => restartCurrentFromBeginning());
 
 // ---------------------------------------------------------------------------
 // Embed lifecycle + recovery controls (Reload / Next Source)
@@ -2487,6 +2813,7 @@ embedIframe.addEventListener('load', () => {
   if (embedIframe.getAttribute('src') === 'about:blank' || embedIframe.style.display === 'none') return;
   clearEmbedLoadTimer();
   sendFullscreenStateToVidrift();
+  sendResumeToVidrift();
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2723,7 +3050,20 @@ function loadEmbedStream(stream: StreamingSource): void {
     isEmbedUrl: true,
   });
 
-  embedIframe.src = withFreshVidsrcResume(stream);
+  const resumeSeconds = embedResumeSeconds();
+  let src = stream.magnetOrURL;
+  let resumeApplied: boolean;
+  if (isVidriftStream(stream)) {
+    // Message, not URL: delivered by the iframe's load handler (sendResumeToVidrift).
+    pendingVidriftResume = resumeSeconds > RESUME_MIN_SECONDS ? { stream, seconds: resumeSeconds } : null;
+    resumeApplied = pendingVidriftResume !== null;
+  } else {
+    pendingVidriftResume = null;
+    src = appendResumeParam(sourceProviderName(stream), stream.magnetOrURL, resumeSeconds);
+    resumeApplied = src !== stream.magnetOrURL;
+  }
+  embedIframe.src = src;
+  showResumeHint(resumeSeconds, resumeApplied, resumeApplied && !isVidlinkStream(stream));
   embedIframe.style.display = 'block';
   armEmbedLoadTimer();
 }
@@ -2975,7 +3315,7 @@ btnReturnEpisodes?.addEventListener('click', () => {
     stopPlayback();
     return;
   }
-  const shouldUseHistoryMode = activeCategory === 'history';
+  const shouldUseHistoryMode = lastDetailHistoryMode || activeCategory === 'history';
   stopPlayback();
   openDetailModal(targetItem, { historyMode: shouldUseHistoryMode });
 });
@@ -3021,30 +3361,49 @@ btnNextEp?.addEventListener('click', async () => {
   await navigateToEpisode(nextTarget.season, nextTarget.episode);
 });
 
+// Explicit "start over" for the episode being played (native or embed). Progress may move backwards from here, and any
+// resume that has not been applied yet is cancelled (the host drops it on SEEK_STREAM).
+function restartCurrentFromBeginning(): void {
+  if (!currentPlayItem || !currentPlayStream) return;
+
+  const positionBeforeRestart = Math.max(currentPlaybackSeconds, lastKnownPlaybackSeconds);
+  currentPlaybackSeconds = 0;
+  lastKnownPlaybackSeconds = 0;
+  allowProgressReset = true; // explicit restart: let progress start over from 0
+  embedFallbackBaseSeconds = 0;
+  embedFallbackElapsedMs = 0;
+  currentResumeSeconds = 0;
+  hideResumeHint();
+  timelineProgress.style.width = '0%';
+  const vidriftOrigin = getVidriftOrigin(currentPlayStream);
+  if (playerMode === 'iframe' && vidriftOrigin) {
+    // Vidrift has no start-time parameter; vidrift:skip goes back by that many seconds and stops at the start.
+    pendingVidriftResume = null;
+    embedIframe.contentWindow?.postMessage(
+      { type: 'vidrift:skip', seconds: -(Math.ceil(positionBeforeRestart) + 60) },
+      vidriftOrigin
+    );
+  } else if (playerMode === 'iframe' && /^https?:\/\//i.test(currentPlayStream.magnetOrURL)) {
+    const urlObj = new URL(currentPlayStream.magnetOrURL);
+    urlObj.searchParams.set('startAt', '0');
+
+    // Configure before navigating: sandbox / allow / referrerPolicy are read when the navigation starts.
+    configureEmbedIframe(embedIframe, {
+      sandbox: resolveEmbedSandboxForStream(currentPlayStream),
+      isEmbedUrl: true,
+    });
+    embedIframe.src = urlObj.toString();
+  } else {
+    sendToHost({ action: 'SEEK_STREAM', position: 0 });
+  }
+  updateEpisodeNavButtons();
+}
+
 btnPrevEp?.addEventListener('click', async () => {
   if (!currentPlayItem || !currentPlayStream) return;
 
   if (currentPlaybackSeconds > 5) {
-    currentPlaybackSeconds = 0;
-    lastKnownPlaybackSeconds = 0;
-    allowProgressReset = true; // explicit restart: let progress start over from 0
-    embedFallbackBaseSeconds = 0;
-    embedFallbackElapsedMs = 0;
-    timelineProgress.style.width = '0%';
-    if (playerMode === 'iframe' && /^https?:\/\//i.test(currentPlayStream.magnetOrURL)) {
-      const urlObj = new URL(currentPlayStream.magnetOrURL);
-      urlObj.searchParams.set('startAt', '0');
-
-      // Configure before navigating: sandbox / allow / referrerPolicy are read when the navigation starts.
-      configureEmbedIframe(embedIframe, {
-        sandbox: resolveEmbedSandboxForStream(currentPlayStream),
-        isEmbedUrl: true,
-      });
-      embedIframe.src = urlObj.toString();
-    } else {
-      sendToHost({ action: 'SEEK_STREAM', position: 0 });
-    }
-    updateEpisodeNavButtons();
+    restartCurrentFromBeginning();
     return;
   }
 
@@ -3294,6 +3653,7 @@ function startPlayback(
 ) {
   currentPlayItem = item;
   currentBaseItem = context?.baseItem ?? currentBaseItem ?? item;
+  rememberLastSource((currentBaseItem ?? item).id, { provider: sourceProviderName(stream), kind: classifyStreamKind(stream) });
   currentPlayStream = stream;
   currentBackupMagnets = backupMagnets;
   currentPlaySeason = season;
@@ -3326,6 +3686,9 @@ function startPlayback(
     // The 2s "started" mark is not real progress.
     embedFallbackBaseSeconds = saved > HISTORY_START_MARK_SECONDS ? saved : 0;
   }
+  // Where this session starts: 0 unless there is real, unfinished progress (see getResumePositionSeconds).
+  currentResumeSeconds = getResumePositionSeconds((currentBaseItem ?? item).id, season, episode);
+  hideResumeHint(); // an embed shows its own hint when it loads; native shows it below
 
   timelineProgress.style.width = '0%';
   timeDisplay.textContent = '00:00 / 00:00';
@@ -3435,14 +3798,17 @@ function startPlayback(
     ? Array.from(new Set([stream.magnetOrURL, ...backupMagnets])).slice(0, pearlSettings.lowResourceMode ? 1 : 3)
     : [stream.magnetOrURL];
 
+  // resumeMs: the host seeks there once, as soon as LibVLC can (0 = play from the start).
   sendToHost({
     action: 'PLAY_STREAM',
     title: item.title,
     uri: stream.magnetOrURL,
     uris: raceUris,
     season,
-    episode
+    episode,
+    resumeMs: currentResumeSeconds > RESUME_MIN_SECONDS ? Math.round(currentResumeSeconds * 1000) : 0
   });
+  showResumeHint(currentResumeSeconds, true);
 
   applyVolumeUI(true);
 }
@@ -3450,6 +3816,8 @@ function startPlayback(
 function stopPlayback(options?: { keepItemContext?: boolean }) {
   // Flush the last known position BEFORE teardown clears the item context.
   saveWatchProgress(true);
+  hideResumeHint();
+  pendingVidriftResume = null;
 
   // Closing a Vidrift player must not leave the app stuck in fullscreen: tell the iframe it is off (while it is
   // still loaded) and ask the host / browser to leave fullscreen. Episode switches keep fullscreen.
@@ -3743,6 +4111,21 @@ function parsePlayerEventMessage(msg: any): { eventName: string; seconds: number
   if (!Number.isFinite(seconds) || seconds < 0) return null;
 
   return { eventName, seconds, duration: Number.isFinite(dur) && dur > 0 ? dur : undefined };
+}
+
+// Tells Vidrift where to start: { type: 'vidrift:resume', currentTime } (https://vidrift.net/docs#resume-docs). One-shot,
+// and only for the stream it was queued for, so a stale queue can never seek a different episode.
+function sendResumeToVidrift(): void {
+  const pending = pendingVidriftResume;
+  if (!pending) return;
+  pendingVidriftResume = null;
+  const origin = getVidriftOrigin(currentPlayStream);
+  if (playerMode !== 'iframe' || !origin || currentPlayStream !== pending.stream) return;
+  try {
+    embedIframe.contentWindow?.postMessage({ type: 'vidrift:resume', currentTime: pending.seconds }, origin);
+  } catch {
+    // iframe not reachable: the embed simply starts from its own default
+  }
 }
 
 // Vidrift (fs=parent) asks Pearl to enter/leave fullscreen. Pearl owns fullscreen: in the desktop app that is the
@@ -4507,9 +4890,52 @@ async function loadTrendingCatalogs(): Promise<boolean> {
   return updatedAny;
 }
 
+// Placeholder shown while the first catalogs load. Uses the real grid markup (`.carousel-section.grid-mode` >
+// `.carousel-row`), so it has exactly the columns and gaps of the catalog it stands in for. Cards are the size of a real
+// poster card, with the title / year bars where the real overlay text sits, so nothing shifts when content arrives.
+// `--skeleton-index` staggers the pulse into a wave down the page (see the .skeleton-* rules in style.css).
+function renderCatalogSkeletonGrid(count = 12): string {
+  const cards = Array.from(
+    { length: count },
+    (_, i) =>
+      `<div class="skeleton-card" style="--skeleton-index:${i}" aria-hidden="true">` +
+      `<div class="skeleton-poster"></div>` +
+      `<div class="skeleton-lines"><span class="skeleton-line skeleton-line-title"></span><span class="skeleton-line skeleton-line-meta"></span></div>` +
+      `</div>`
+  ).join('');
+  return (
+    `<section class="carousel-section grid-mode skeleton-grid" role="status" aria-busy="true" aria-label="Loading catalog">` +
+    `<div class="skeleton-heading" style="--skeleton-index:0" aria-hidden="true"></div>` +
+    `<div class="carousel-row">${cards}</div>` +
+    `</section>`
+  );
+}
+
+// Design preview for the loading skeleton, which is normally on screen for a split second. Open the UI with
+// `?skeleton=1` (6 s) or `?skeleton=<milliseconds>`, or set localStorage `pearl_debug_skeleton` to `1`: the skeleton is
+// held that long on startup, then the app loads as usual.
+function skeletonPreviewMs(): number {
+  const q = new URLSearchParams(window.location.search).get('skeleton');
+  if (q) {
+    const n = Number(q);
+    return Number.isFinite(n) && n > 1 ? Math.min(n, 60000) : 6000;
+  }
+  try {
+    return localStorage.getItem('pearl_debug_skeleton') === '1' ? 6000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
 async function init() {
   syncAdShieldToHost(); // the host starts with the shield off until it hears the saved setting
   sendToHost({ action: 'CHECK_UPDATE' });
+
+  const previewMs = skeletonPreviewMs();
+  if (previewMs > 0) {
+    carouselsContainer.innerHTML = renderCatalogSkeletonGrid();
+    await new Promise<void>((resolve) => window.setTimeout(resolve, previewMs));
+  }
 
   const cached = readCatalogCache();
   const hasCache = Boolean(cached);
@@ -4521,7 +4947,7 @@ async function init() {
     sportsCache = cached.sports;
     refreshCatalogView();
   } else {
-    carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">Loading live catalogs...</p>`;
+    carouselsContainer.innerHTML = renderCatalogSkeletonGrid();
   }
 
   const updatedAny = await loadTrendingCatalogs();

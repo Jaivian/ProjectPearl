@@ -1574,7 +1574,8 @@ details.sources-panel:not([open]) > summary.sources-head::after {
 }
 
 #detail-view .detail-play-btn,
-.detail-fav-btn {
+.detail-fav-btn,
+.detail-goto-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -1603,12 +1604,18 @@ details.sources-panel:not([open]) > summary.sources-head::after {
 }
 
 /* Same heart glyph and colors as the card hearts (.card-fav-btn). */
-.detail-fav-btn {
+.detail-fav-btn,
+.detail-goto-btn {
   padding: 0 20px;
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.1);
   color: var(--text-main);
   transition: transform 0.16s ease, color 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+
+.detail-goto-btn:hover {
+  border-color: var(--accent, #7dd3fc);
+  background: rgba(255, 255, 255, 0.16);
 }
 
 .detail-fav-icon {
@@ -1632,6 +1639,7 @@ details.sources-panel:not([open]) > summary.sources-head::after {
 .detail-back-btn:focus-visible,
 .detail-play-btn:focus-visible,
 .detail-fav-btn:focus-visible,
+.detail-goto-btn:focus-visible,
 .season-pill:focus-visible,
 .episode-card:focus-visible,
 .source-row:focus-visible,
@@ -1838,5 +1846,370 @@ html body.embed-fullscreen #embed-iframe {
 @media (hover: none) {
   .episode-card:not(.episode-watched) .episode-watch-toggle {
     opacity: 0.6;
+  }
+}
+
+/* Continue Watching: "Watched" / "All episodes" dividers inside the (season-filtered) episode grid. */
+.episode-group-head {
+  grid-column: 1 / -1; /* span every column of the grid */
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0 2px;
+}
+
+.episode-group-head:first-child {
+  margin-top: 0;
+}
+
+.episode-group-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.episode-group-count {
+  min-width: 22px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-main);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.episode-group-rule {
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.2), transparent);
+}
+
+.episode-group-head.watched .episode-group-label {
+  color: #22c55e;
+}
+
+.episode-group-head.watched .episode-group-count {
+  background: rgba(34, 197, 94, 0.16);
+  color: #22c55e;
+}
+
+.episode-group-head.watched .episode-group-rule {
+  background: linear-gradient(90deg, rgba(34, 197, 94, 0.55), transparent);
+}
+
+/* Episode cards: hover / focus play button. Pure CSS: a pseudo-element centred on the thumbnail that pops in (a little
+   overshoot) while the pointer stays on the card, with the thumbnail dimmed and slightly desaturated behind it. Hover is
+   limited to devices that can hover; keyboard / D-pad focus shows it too. It never takes clicks. */
+.episode-thumb::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 3;
+  width: 40px;
+  height: 40px;
+  translate: -50% -50%;
+  scale: 0.6;
+  opacity: 0;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  background: rgba(9, 11, 16, 0.55)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='white' d='M9 6.2v11.6c0 .8.9 1.3 1.6.8l8.6-5.8c.6-.4.6-1.2 0-1.6L10.6 5.4C9.9 4.9 9 5.4 9 6.2z'/%3E%3C/svg%3E")
+    center / 18px no-repeat;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5), 0 0 18px var(--accent-glow);
+  pointer-events: none;
+  transition: opacity 0.18s ease, scale 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.episode-thumb img {
+  transition: filter 0.25s ease;
+}
+
+@media (hover: hover) {
+  .episode-card:hover .episode-thumb::after {
+    opacity: 1;
+    scale: 1;
+  }
+
+  .episode-card:hover .episode-thumb img {
+    filter: grayscale(0.55) brightness(0.72);
+  }
+}
+
+.episode-card:focus-visible .episode-thumb::after {
+  opacity: 1;
+  scale: 1;
+}
+
+.episode-card:focus-visible .episode-thumb img {
+  filter: grayscale(0.55) brightness(0.72);
+}
+
+/* Cover-art cards: their own, brighter hover. The poster zooms and saturates, a light sweep crosses it once, the card
+   ring glows cyan-to-violet and a "View details" pill springs in (a click on these cards opens the details page, so
+   it says so instead of showing a play button). Hover-capable devices only; the heart, rating and progress bar stay
+   on top and the pill never takes clicks. */
+.media-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  opacity: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    115deg,
+    transparent 34%,
+    rgba(255, 255, 255, 0.3) 47%,
+    rgba(125, 211, 252, 0.4) 53%,
+    transparent 66%
+  );
+  transform: translateX(-120%);
+}
+
+.media-card::after {
+  content: 'View details';
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  z-index: 3;
+  translate: -50% 14px;
+  scale: 0.85;
+  opacity: 0;
+  padding: 8px 16px;
+  border-radius: 999px;
+  color: #06101a;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  background: linear-gradient(135deg, #7dd3fc, #a78bfa);
+  box-shadow: 0 8px 24px rgba(56, 189, 248, 0.55), 0 0 22px rgba(167, 139, 250, 0.5);
+  pointer-events: none;
+  transition: opacity 0.2s ease, translate 0.32s cubic-bezier(0.34, 1.56, 0.64, 1),
+    scale 0.32s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.media-card img {
+  transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1), filter 0.3s ease;
+}
+
+@keyframes media-card-sweep {
+  from {
+    transform: translateX(-120%);
+  }
+  to {
+    transform: translateX(120%);
+  }
+}
+
+@media (hover: hover) {
+  .media-card:hover {
+    border-color: rgba(125, 211, 252, 0.9);
+    box-shadow: 0 18px 36px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(125, 211, 252, 0.5), 0 0 30px rgba(56, 189, 248, 0.5),
+      0 0 64px rgba(167, 139, 250, 0.28);
+  }
+
+  .media-card:hover img {
+    transform: scale(1.08);
+    filter: saturate(1.3) brightness(1.1) contrast(1.05);
+  }
+
+  .media-card:hover::before {
+    opacity: 1;
+    animation: media-card-sweep 0.8s ease-out 1 forwards;
+  }
+
+  .media-card:hover::after {
+    opacity: 1;
+    translate: -50% 0;
+    scale: 1;
+  }
+
+  /* Over the heart button the card's own action is the favorite, not details. */
+  .media-card:has(.card-fav-btn:hover)::after {
+    opacity: 0;
+    translate: -50% 14px;
+    scale: 0.85;
+  }
+}
+
+/* Dragging a carousel sweeps cards under the cursor: no flashing effects meanwhile. */
+#carousels-container .dragging .media-card::before,
+#carousels-container .dragging .media-card::after {
+  opacity: 0;
+  animation: none;
+}
+
+#carousels-container .dragging .media-card img {
+  transform: none;
+  filter: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .episode-thumb::after,
+  .media-card::after {
+    scale: 1;
+    transition: opacity 0.12s linear;
+  }
+
+  .media-card::before {
+    display: none;
+  }
+
+  .media-card:hover img {
+    transform: none;
+  }
+}
+
+/* Episode cards: the same one-shot light sweep as the cover-art cards, but kept neutral white so the episode card's
+   own look (dimmed thumbnail, white play button) is unchanged. Reuses the media-card-sweep keyframes; runs on hover
+   and on keyboard / D-pad focus, and sits under the play button. */
+.episode-thumb::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  opacity: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    115deg,
+    transparent 34%,
+    rgba(255, 255, 255, 0.26) 47%,
+    rgba(255, 255, 255, 0.32) 53%,
+    transparent 66%
+  );
+  transform: translateX(-120%);
+}
+
+@media (hover: hover) {
+  .episode-card:hover .episode-thumb::before {
+    opacity: 1;
+    animation: media-card-sweep 0.8s ease-out 1 forwards;
+  }
+}
+
+.episode-card:focus-visible .episode-thumb::before {
+  opacity: 1;
+  animation: media-card-sweep 0.8s ease-out 1 forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .episode-thumb::before {
+    display: none;
+  }
+}
+
+/* Catalog loading skeleton (renderCatalogSkeletonGrid in main.ts). The real grid rules size the columns; these cards are
+   the size of a poster card. Each card pulses and carries a soft light sweep, delayed by its --skeleton-index, so the
+   brightness rolls down the page as a gentle wave instead of flashing all at once. Not focusable, not clickable. */
+.skeleton-grid,
+.skeleton-grid * {
+  pointer-events: none;
+  user-select: none;
+}
+
+.skeleton-heading {
+  width: 180px;
+  height: 22px;
+  margin-bottom: 14px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  animation: skeleton-wave 1.8s ease-in-out infinite;
+  animation-delay: calc(var(--skeleton-index, 0) * 65ms);
+}
+
+.skeleton-card {
+  position: relative;
+  width: 100%;
+  height: 290px; /* a real .media-card */
+  border-radius: 12px;
+  overflow: hidden;
+  background: #141824;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  animation: skeleton-wave 1.8s ease-in-out infinite;
+  animation-delay: calc(var(--skeleton-index, 0) * 65ms);
+}
+
+.skeleton-poster {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(255, 255, 255, 0.07) 5%, rgba(255, 255, 255, 0.025) 60%);
+  overflow: hidden;
+}
+
+.skeleton-poster::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, 0.07) 50%, transparent 70%);
+  transform: translateX(-100%);
+  animation: skeleton-sweep 1.8s ease-in-out infinite;
+  animation-delay: calc(var(--skeleton-index, 0) * 65ms);
+}
+
+.skeleton-lines {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.skeleton-line {
+  display: block;
+  height: 10px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.skeleton-line-title {
+  width: 75%;
+}
+
+.skeleton-line-meta {
+  width: 45%;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+@keyframes skeleton-wave {
+  0%,
+  100% {
+    opacity: 0.55;
+    filter: brightness(0.92);
+  }
+  50% {
+    opacity: 1;
+    filter: brightness(1.12);
+  }
+}
+
+@keyframes skeleton-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  60%,
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-heading,
+  .skeleton-card {
+    animation: none;
+    opacity: 1;
+    filter: none;
+  }
+
+  .skeleton-poster::after {
+    display: none;
   }
 }

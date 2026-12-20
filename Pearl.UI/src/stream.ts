@@ -1,5 +1,6 @@
 import { type MediaItem, type StreamingSource } from './data';
-import { nativeFetchJson, LIVETV_PREFIX, LIVETV_CATEGORY } from './api';
+import { nativeFetchJson, LIVETV_PREFIX, LIVETV_CATEGORY, ensureHanimeIndex, isAdultEnabled, pickAnimeHit } from './api';
+import { getHanimeSource } from './hanime';
 
 // ---------- constants ----------
 const STORAGE_KEY = 'pearl_sources';
@@ -373,7 +374,7 @@ async function resolveAnilistToTmdb(anilistId: string, item: MediaItem): Promise
         `https://api.themoviedb.org/3/search/${searchEndpoint}?api_key=${encodeURIComponent(key)}` +
         `&query=${encodeURIComponent(primaryTitle)}${yearParam}`;
       const primaryData = await withTimeout(nativeFetchJson(primaryUrl), 4500);
-      const primaryHit = primaryData?.results?.[0];
+      const primaryHit = pickAnimeHit(primaryData?.results, primaryTitle);
 
       if (primaryHit?.id) {
         const match: TmdbMatch = { tmdbId: Number(primaryHit.id), mediaType: searchEndpoint };
@@ -386,7 +387,7 @@ async function resolveAnilistToTmdb(anilistId: string, item: MediaItem): Promise
         `https://api.themoviedb.org/3/search/${fallbackEndpoint}?api_key=${encodeURIComponent(key)}` +
         `&query=${encodeURIComponent(primaryTitle)}`;
       const fallbackData = await withTimeout(nativeFetchJson(fallbackUrl), 4500);
-      const fallbackHit = fallbackData?.results?.[0];
+      const fallbackHit = pickAnimeHit(fallbackData?.results, primaryTitle);
 
       if (fallbackHit?.id) {
         const match: TmdbMatch = { tmdbId: Number(fallbackHit.id), mediaType: fallbackEndpoint };
@@ -418,15 +419,26 @@ export async function getEmbedStreams(
   const saved = getSavedSources();
   const sources = saved.length > 0 ? saved : DEFAULT_EMBED_SOURCES;
 
-  // 1. AniList Anime cards -> Resolve to TMDB ID and build standard TV/Movie embed URLs
+ // 1. AniList Anime cards -> Resolve to TMDB ID and build standard TV/Movie embed URLs
   if (item.id.startsWith('anilist-')) {
     const anilistId = item.id.replace(/^anilist-/, '');
-    const resolved = await resolveAnilistToTmdb(anilistId, item);
-    if (!resolved) return [];
+
+    // Hanime is a secondary source offered only while "Include 18+ Content" is on (an item AniList flags as not 18+
+    // is skipped; one with no flag, e.g. from older history, is still checked). Independent lookups: the hanime index
+    // and the TMDB id both resolve at once.
+    const wantHanime = isAdultEnabled() && item.isAdult !== false;
+    const [hanime, resolved] = await Promise.all([
+      wantHanime ? ensureHanimeIndex().then(() => getHanimeSource(item, season, episode)) : Promise.resolve(null),
+      resolveAnilistToTmdb(anilistId, item)
+    ]);
+
+    const extra = hanime ? [hanime] : [];
+    // A TMDB miss must not drop a hanime match, so this returns the hanime source alone.
+    if (!resolved) return extra;
 
     const effectiveSeason = extractSeasonFromTitle(item.title || '', season);
 
-    return sources.map((src, i) => {
+    const embeds: StreamingSource[] = sources.map((src, i): StreamingSource => {
       const rawUrl = resolved.mediaType === 'movie' ? src.movieTemplate : src.tvTemplate;
       const url = rawUrl
         .replace('{id}', encodeURIComponent(String(resolved.tmdbId)))
@@ -442,6 +454,8 @@ export async function getEmbedStreams(
         magnetOrURL: url
       };
     });
+
+    return [...embeds, ...extra];
   }
 
   // 2. TMDB Movies & TV Shows (tmdb-movie-..., tmdb-tv-...)

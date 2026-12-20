@@ -21,6 +21,8 @@ export interface MediaItem {
     episodes?: string[]
     streams: StreamingSource[]
     malId?: number
+    /** True for titles the source (TMDB `adult` / AniList `isAdult`) flags as 18+. Shown only when "Include 18+ Content" is on. */
+    isAdult?: boolean
 }
 
 export const catalogData: MediaItem[] = [
