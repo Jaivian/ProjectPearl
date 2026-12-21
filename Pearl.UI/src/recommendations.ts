@@ -1,6 +1,7 @@
 import { type MediaItem } from './data';
 import { fetchSeedRecommendations, fetchTrendingMovies, fetchTrendingTV, isAdultEnabled } from './api';
 import { getFavorites, getWatchHistorySorted } from './storage';
+import { isAdultItem } from './adultFilter';
 
 // Home > "Recommended For You": weighted seeds (watch history + favorites) -> per-seed recommendations -> one scored,
 // de-duplicated list, cached in localStorage by seed signature.
@@ -48,7 +49,7 @@ function signatureOf(seeds: Seed[]): string {
 
 /** With 18+ OFF, adult-flagged titles never appear, even if a seed or fallback list carries one. */
 function allowed(item: MediaItem): boolean {
-  return isAdultEnabled() || !item.isAdult;
+  return isAdultEnabled() || !isAdultItem(item);
 }
 
 function ageWeight(lastWatchedAt: number, now: number): number {
@@ -63,13 +64,13 @@ function pickSeeds(now: number): Seed[] {
 
   for (const entry of getWatchHistorySorted()) {
     const key = mediaKey(entry.item);
-    if (!key) continue;
+    if (!key || !allowed(entry.item)) continue; // hidden 18+ titles must not steer the recommendations
     seeds.set(key, { key, item: entry.item, weight: ageWeight(entry.lastWatchedAt ?? 0, now) });
   }
 
   for (const item of getFavorites()) {
     const key = mediaKey(item);
-    if (!key) continue;
+    if (!key || !allowed(item)) continue;
     const prev = seeds.get(key);
     seeds.set(key, {
       key,

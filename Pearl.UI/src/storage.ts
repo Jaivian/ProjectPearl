@@ -1,4 +1,5 @@
 import { type MediaItem } from './data';
+import { isAdultItem, rememberAdultItems } from './adultFilter';
 
 export const FAVORITES_STORAGE_KEY = 'pearl_favorites';
 export const WATCH_HISTORY_STORAGE_KEY = 'pearl_watch_history';
@@ -61,8 +62,11 @@ export function toggleFavorite(item: MediaItem): boolean {
   const exists = current.some((entry) => entry.id === item.id);
   const cleanItem: MediaItem = {
     ...item,
-    streams: []
+    streams: [],
+    // Saved with the flag, so the title can still be hidden while 18+ is off, offline or before any metadata refetch.
+    ...(isAdultItem(item) ? { isAdult: true } : {})
   };
+  rememberAdultItems([cleanItem]);
   const next = exists
     ? current.filter((entry) => entry.id !== item.id)
     : [cleanItem, ...current];
@@ -155,9 +159,12 @@ export function recordWatchProgress(
 
   const cleanItem: MediaItem = {
     ...item,
-    streams: []
+    streams: [],
+    // Keep the 18+ flag, and never lose one that was already saved when a later play passes an item without it.
+    ...(isAdultItem(item) || isAdultItem(existing?.item) ? { isAdult: true } : {})
   };
 
+  rememberAdultItems([cleanItem]);
   map[item.id] = {
     item: cleanItem,
     lastWatchedAt: now,

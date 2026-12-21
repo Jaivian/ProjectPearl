@@ -1,4 +1,6 @@
 import './style.css';
+import './adultTab.css';
+import { buildSettingsHtml } from './settingsView';
 import { type MediaCategory, type MediaItem, type StreamingSource } from './data';
 import {
   fetchTrendingAnime,
@@ -7,6 +9,7 @@ import {
   fetchCategoryMovies,
   fetchCategoryTV,
   fetchCategoryAnime,
+  fetchAdultCatalog,
   fetchSportsEvents,
   fetchLiveTV,
   searchAllCatalog,
@@ -18,11 +21,20 @@ import {
   type EpisodeInfo
 } from './api';
 import { loadHomeRecommendations, mediaKey, peekHomeRecommendations } from './recommendations';
-import { deleteSource, getEmbedStreams, getOutOfBoxStreams, getSavedSources, saveSource } from './stream';
+import { filterByAdultSetting, isAdultItem, rememberAdultItems } from './adultFilter';
+import {
+  deleteSource,
+  getEmbedStreams,
+  getOutOfBoxStreams,
+  getSavedSources,
+  getSourceTags,
+  saveSource,
+  TORRENT_SOURCE_TAGS
+} from './stream';
+import { creditsWindowStartSec, resolveCreditsKind, shouldAutoCompleteEpisode, type CreditsKind } from './Credits';
 import {
   addToTotalBlockedCount,
   clearWatchHistory,
-  EPISODE_WATCHED_REMAINING_SECONDS,
   episodeProgressKey,
   formatWatchDuration,
   getFavorites,
@@ -47,7 +59,7 @@ import {
   type WatchedEpisodeProgress
 } from './storage';
 
-type NavCategory = 'home' | 'all' | MediaCategory | 'favorites' | 'history' | 'settings';
+type NavCategory = 'home' | 'all' | MediaCategory | 'favorites' | 'history' | 'settings' | 'adult';
 
 interface UpdateStatusState {
   checking: boolean;
@@ -170,6 +182,75 @@ function writeCatalogCache(data: Omit<CatalogCachePayload, 'savedAt'>): void {
   } catch {
     // Ignore QuotaExceededError or restricted storage errors so startup never fails
   }
+}
+
+// 18+ tab: its own list and its own storage key. Adult-only results never share an entry with the normal catalog
+// cache above, so they cannot leak into the other tabs (or be read back as them), and removing the key wipes them.
+const ADULT_CATALOG_CACHE_KEY = 'pearl_adult_catalog_cache_v1';
+let adultCache: MediaItem[] = [];
+
+interface AdultCatalogCachePayload {
+  savedAt: number;
+  items: MediaItem[];
+}
+
+function readAdultCache(): MediaItem[] | null {
+  if (!isAdultEnabled()) return null;
+  try {
+    const raw = localStorage.getItem(ADULT_CATALOG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AdultCatalogCachePayload>;
+    if (typeof parsed.savedAt !== 'number' || !Array.isArray(parsed.items)) return null;
+    if (Date.now() - parsed.savedAt > CATALOG_CACHE_TTL_MS) return null;
+    const items = parsed.items.filter((item) => item?.isAdult === true);
+    return items.length > 0 ? items : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeAdultCache(items: MediaItem[]): void {
+  try {
+    const payload: AdultCatalogCachePayload = { savedAt: Date.now(), items };
+    localStorage.setItem(ADULT_CATALOG_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore QuotaExceededError or restricted storage errors
+  }
+}
+
+function clearAdultCache(): void {
+  adultCache = [];
+  try {
+    localStorage.removeItem(ADULT_CATALOG_CACHE_KEY);
+  } catch {
+    // Storage unavailable: the in-memory list is already cleared.
+  }
+}
+
+/**
+ * What the 18+ tab lists: api.ts' adult-only fetch (AniList isAdult:true + TMDB entries flagged adult), checked once more
+ * here so nothing unflagged can get in. Returns [] (and caches nothing) when the setting is off, or was switched off
+ * while loading.
+ */
+async function loadAdultCatalog(): Promise<MediaItem[]> {
+  if (!isAdultEnabled()) return [];
+  let fetched: MediaItem[] = [];
+  try {
+    fetched = await fetchAdultCatalog();
+  } catch (err) {
+    console.error('18+ catalog failed:', err);
+  }
+  if (!isAdultEnabled()) return [];
+
+  const seen = new Set<string>();
+  const items = fetched.filter((item) => {
+    if (item.isAdult !== true || seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
+  rememberAdultItems(items);
+  if (items.length > 0) writeAdultCache(items);
+  return items;
 }
 
 // ---------------------------------------------------------------------------
@@ -354,11 +435,38 @@ function orderStreamsBySourcePreference(streams: StreamingSource[]): StreamingSo
     .map((x) => x.stream);
 }
 
+// Content-type pills for a listed link: torrents support everything ('All'); HTTP / embed sources use their tags.
+function sourceTagsFor(stream: StreamingSource): string[] {
+  if (classifyStreamKind(stream) === 'torrent') return TORRENT_SOURCE_TAGS;
+  return getSourceTags(stream.label, stream.magnetOrURL);
+}
+
+function sourceTagClass(tag: string): string {
+  const key = tag.toLowerCase().replace(/[^a-z]+/g, '-').replace(/^-|-$/g, '');
+  return `source-tag source-tag--${key}`;
+}
+
+function renderSourceTags(stream: StreamingSource): string {
+  const tags = sourceTagsFor(stream);
+  if (tags.length === 0) return '';
+  const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return `<div class="source-tags" aria-label="Supports: ${esc(tags.join(', '))}">${tags
+    .map((t) => `<span class="${sourceTagClass(t)}">${esc(t)}</span>`)
+    .join('')}</div>`;
+}
+
 let settingsConfirmTimer: number | undefined;
 
+let settingsStatusTimer: number | undefined;
+
+// Shows a short-lived toast (the text stays in the aria-live region for screen readers).
 function setSettingsStatus(text: string): void {
   const el = document.getElementById('settings-status');
-  if (el) el.textContent = text;
+  if (!el) return;
+  el.textContent = text;
+  el.classList.add('show');
+  window.clearTimeout(settingsStatusTimer);
+  settingsStatusTimer = window.setTimeout(() => el.classList.remove('show'), 3500);
 }
 
 /**
@@ -369,7 +477,10 @@ function setSettingsStatus(text: string): void {
 async function applyAdultContentChange(on: boolean): Promise<boolean> {
   if (!setAdultEnabled(on)) return false;
 
+  if (!on) dismissOpenAdultContent(); // before anything re-renders: no 18+ page / player / banner may stay up
   clearCardCaches();
+  clearAdultCache(); // the 18+ list is rebuilt under the new setting (and wiped from storage when turned off)
+  syncAdultTab(on); // animates the 18+ tab in / out; if it is the open tab, switches back to Home first
   if (!on) clearHanimeCache(); // free the index; hanime sources are only offered while 18+ is on
   try {
     localStorage.removeItem(CATALOG_CACHE_KEY);
@@ -389,23 +500,51 @@ async function applyAdultContentChange(on: boolean): Promise<boolean> {
   // Search results and category rows are rebuilt from the fresh lists. (The Settings tab is left alone; refreshCatalogView
   // would only re-render it, and the catalog tabs re-render when opened.)
   if (activeCategory !== 'settings') void refreshCatalogView();
+  refreshSettingsCounts();
   return true;
+}
+
+/**
+ * 18+ was just turned off: close whatever 18+ title is still open (the player, the detail page) and drop it as the
+ * featured banner. Only the screen changes; its saved progress and favorite state are left exactly as they are.
+ */
+function dismissOpenAdultContent(): void {
+  const playing = currentBaseItem ?? currentPlayItem;
+  if (playing && isAdultItem(playing)) stopPlayback();
+  if (currentDetailItem && isAdultItem(currentDetailItem)) closeDetailView();
+  if (activeHeroItem && isAdultItem(activeHeroItem)) {
+    activeHeroItem = null;
+    activeHeroKey = '';
+  }
+}
+
+/** The Settings tab is not re-rendered on a toggle, so update its history / favorites counts in place. */
+function refreshSettingsCounts(): void {
+  const set = (id: string, text: string) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  try {
+    const history = visibleHistoryCount();
+    set('settings-stat-history', history.toLocaleString());
+    set('settings-history-count', `${history.toLocaleString()} title${history === 1 ? '' : 's'}`);
+    set('settings-stat-favorites', visibleFavoritesCount().toLocaleString());
+  } catch {
+    // Storage unreadable: leave the counts as they were.
+  }
 }
 
 function renderSettingsView(): void {
   window.clearTimeout(settingsConfirmTimer);
   heroBanner.style.display = 'none';
 
-  const s = pearlSettings;
-  const selected = (a: string, b: string) => (a === b ? ' selected' : '');
-  const checked = (v: boolean) => (v ? ' checked' : '');
-
-  let historyCount = 0;
-  try {
-    historyCount = getWatchHistorySorted().length;
-  } catch {
-    // Leave the count at 0 if history can't be read.
-  }
+  const count = (read: () => number): number => {
+    try {
+      return read();
+    } catch {
+      return 0; // storage unreadable: show 0 rather than break the page
+    }
+  };
   let cachePresent = false;
   try {
     cachePresent = localStorage.getItem(CATALOG_CACHE_KEY) !== null;
@@ -413,106 +552,16 @@ function renderSettingsView(): void {
     // Storage unavailable: treat as no cache.
   }
 
-  const row = (label: string, hint: string, control: string) => `
-    <div style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.08);">
-      <div style="min-width: 0;">
-        <div style="font-weight: 600; font-size: 0.95rem;">${label}</div>
-        <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 3px;">${hint}</div>
-      </div>
-      <div style="flex-shrink: 0;">${control}</div>
-    </div>`;
-  const group = (title: string) => `<h3 style="font-size: 1rem; margin: 24px 0 2px;">${title}</h3>`;
-  const checkbox = (id: string, value: boolean) =>
-    `<input type="checkbox" id="${id}"${checked(value)} style="width: 18px; height: 18px; cursor: pointer;" />`;
-
-  carouselsContainer.innerHTML = `
-    <div id="pearl-settings-view" style="max-width: 760px; padding: 8px 4px 48px;">
-      <h2 class="carousel-title">Settings</h2>
-
-      ${group('Playback & sources')}
-      ${row(
-        'Preferred source type',
-        'Which kind of link is listed first for a movie or episode. Nothing is hidden.',
-        `<select id="settings-source-mode" class="hud-select">
-          <option value="auto"${selected('auto', s.sourceMode)}>Auto (default order)</option>
-          <option value="embed"${selected('embed', s.sourceMode)}>Embed pages first</option>
-          <option value="http"${selected('http', s.sourceMode)}>Direct HTTP first</option>
-          <option value="torrent"${selected('torrent', s.sourceMode)}>Torrents first</option>
-        </select>`
-      )}
-      ${row(
-        'Low-resource mode',
-        'Stops background torrent prefetching, and races only the link you click when a torrent starts.',
-        checkbox('settings-low-resource', s.lowResourceMode)
-      )}
-
-      ${group('Episode link filter')}
-      ${row(
-        'Default Audio/Subs mode',
-        'Starting mode of the Audio/Subs button in episode lists.',
-        `<select id="settings-default-audio-sub" class="hud-select">
-          <option value="all"${selected('all', s.defaultAudioSubMode)}>All</option>
-          <option value="sub"${selected('sub', s.defaultAudioSubMode)}>Sub</option>
-          <option value="dub"${selected('dub', s.defaultAudioSubMode)}>Dub</option>
-        </select>`
-      )}
-      ${row(
-        'Keep untagged links in Sub / Dub',
-        'Links with no audio or subtitle tag stay visible while Sub or Dub is selected.',
-        checkbox('settings-keep-untagged', s.keepUntaggedLinks)
-      )}
-      ${row(
-        'Subtitle language',
-        'In Sub mode, favors links for this language and hides sub links tagged only for other languages. The built-in player also picks a matching subtitle track when one exists. Embedded players use their own menus.',
-        `<select id="settings-subtitle-language" class="hud-select">
-          <option value="any"${selected('any', s.subtitleLanguage)}>No preference</option>
-          ${SUBTITLE_LANGUAGES.map(
-            (d) => `<option value="${d.id}"${selected(d.id, s.subtitleLanguage)}>${d.label}</option>`
-          ).join('')}
-        </select>`
-      )}
-
-      ${group('Privacy & ads')}
-      ${row(
-        'Ad &amp; Tracker Shield',
-        `Blocks popups, ads and trackers inside web/embed players (VidLink, VidSrc, VidRift...). Players and native/torrent playback are never touched. ${getTotalBlockedCount().toLocaleString()} blocked so far.`,
-        checkbox('settings-ad-shield', isAdShieldEnabled())
-      )}
-
-      ${group('Content')}
-      ${row(
-        'Include 18+ Content',
-        'Include adult-rated titles in search results and anime lists. Off by default.',
-        checkbox('settings-adult-content', isAdultEnabled())
-      )}
-
-      ${group('Watch history')}
-      ${row(
-        'Record watch history',
-        'When off, new plays and progress are not saved. Existing history is kept.',
-        checkbox('settings-record-history', s.recordWatchHistory)
-      )}
-      ${row(
-        'Clear watch history',
-        `${historyCount} title${historyCount === 1 ? '' : 's'} saved. Favorites are not affected.`,
-        `<button type="button" id="settings-clear-history" class="hud-btn">Clear watch history</button>`
-      )}
-
-      ${group('Data')}
-      ${row(
-        'Catalog cache',
-        `${cachePresent ? 'A saved catalog is stored.' : 'No saved catalog.'} Clearing reloads it. Watch history and favorites are not affected.`,
-        `<button type="button" id="settings-clear-cache" class="hud-btn">Clear cache &amp; reload</button>`
-      )}
-      ${row(
-        'Reset settings',
-        'Restore every setting on this page to its default.',
-        `<button type="button" id="settings-reset" class="hud-btn">Reset to defaults</button>`
-      )}
-
-      <p id="settings-status" role="status" aria-live="polite" style="margin-top: 16px; min-height: 1.3em; font-size: 0.88rem; color: var(--text-muted);"></p>
-    </div>
-  `;
+  carouselsContainer.innerHTML = buildSettingsHtml({
+    ...pearlSettings,
+    subtitleLanguages: SUBTITLE_LANGUAGES.map((d) => ({ id: d.id, label: d.label })),
+    adultEnabled: isAdultEnabled(),
+    adShieldEnabled: isAdShieldEnabled(),
+    blockedTotal: getTotalBlockedCount(),
+    historyCount: count(visibleHistoryCount),
+    favoritesCount: count(visibleFavoritesCount),
+    cachePresent
+  });
 
   const applyPatch = (patch: Partial<PearlSettings>) => {
     const ok = commitSettings({ ...pearlSettings, ...patch });
@@ -578,12 +627,14 @@ function renderSettingsView(): void {
     const disarm = () => {
       armed = false;
       clearHistoryBtn.textContent = 'Clear watch history';
+      clearHistoryBtn.classList.remove('armed');
     };
     clearHistoryBtn.addEventListener('click', () => {
       window.clearTimeout(settingsConfirmTimer);
       if (!armed) {
         armed = true;
         clearHistoryBtn.textContent = 'Click again to confirm';
+        clearHistoryBtn.classList.add('armed');
         settingsConfirmTimer = window.setTimeout(disarm, 6000);
         return;
       }
@@ -608,6 +659,7 @@ function renderSettingsView(): void {
     } catch {
       // Nothing stored or storage unavailable; the in-memory lists are still cleared below.
     }
+    clearAdultCache();
     moviesCache = [];
     tvCache = [];
     animeCache = [];
@@ -645,6 +697,80 @@ function ensureSettingsTab(): void {
   tab.textContent = 'Settings';
   if (tab instanceof HTMLButtonElement) tab.type = 'button';
   tabs.appendChild(tab);
+}
+
+// 18+ tab: always the last tab in the bar, present only while "Include 18+ Content" is on. It animates in and out (see
+// adultTab.css); on the way out it is disabled, aria-hidden and out of the tab order straight away, and removed from
+// the DOM once the animation has had time to finish. One timer serves both directions and every call clears the
+// previous one first, so rapid on / off / on toggling can never leave a stale removal or a stuck animation class.
+const ADULT_TAB_ENTER_MS = 250;
+const ADULT_TAB_EXIT_MS = 220;
+let adultTabTimer: number | undefined;
+
+function setAdultTabGap(tab: HTMLElement, tabs: HTMLElement): void {
+  const gap = parseFloat(getComputedStyle(tabs).columnGap);
+  tab.style.setProperty('--tab-adult-gap', `${Number.isFinite(gap) ? gap : 0}px`);
+}
+
+// Back to the first tab (Home) when the 18+ tab that was open goes away.
+function leaveAdultTab(): void {
+  const tabs = document.getElementById('category-tabs');
+  const target =
+    tabs?.querySelector<HTMLElement>('[data-category="home"]') ??
+    tabs?.querySelector<HTMLElement>('.tab:not(.tab-adult)') ??
+    null;
+  document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+  target?.classList.add('active');
+  activeCategory = (target?.dataset.category as NavCategory | undefined) || 'home';
+  clearTimeout(searchDebounce);
+  void refreshCatalogView();
+}
+
+function syncAdultTab(on: boolean, animate = true): void {
+  const tabs = document.getElementById('category-tabs');
+  if (!tabs) return;
+  window.clearTimeout(adultTabTimer);
+  let tab = tabs.querySelector<HTMLButtonElement>('[data-category="adult"]');
+
+  if (on) {
+    if (!tab) {
+      tab = document.createElement('button');
+      tab.type = 'button';
+      tab.className = 'tab tab-adult';
+      tab.dataset.category = 'adult';
+      tab.textContent = '18+';
+      tab.setAttribute('aria-label', '18+ content');
+    }
+    if (tabs.lastElementChild !== tab) tabs.appendChild(tab); // after Settings and any other tab
+    tab.disabled = false;
+    tab.removeAttribute('aria-hidden');
+    tab.removeAttribute('tabindex');
+    tab.classList.remove('is-leaving', 'is-entering');
+    if (animate) {
+      setAdultTabGap(tab, tabs);
+      void tab.offsetWidth; // restart the animation if the tab was still on its way out
+      tab.classList.add('is-entering');
+      const entering = tab;
+      // The class only exists for the animation: leaving it on would keep the tab's overflow clipped.
+      adultTabTimer = window.setTimeout(() => entering.classList.remove('is-entering'), ADULT_TAB_ENTER_MS + 60);
+    }
+    return;
+  }
+
+  if (activeCategory === 'adult') leaveAdultTab();
+  if (!tab) return;
+  tab.disabled = true;
+  tab.setAttribute('aria-hidden', 'true');
+  tab.tabIndex = -1;
+  tab.classList.remove('active', 'is-entering');
+  if (!animate) {
+    tab.remove();
+    return;
+  }
+  setAdultTabGap(tab, tabs);
+  tab.classList.add('is-leaving');
+  const leaving = tab;
+  adultTabTimer = window.setTimeout(() => leaving.remove(), ADULT_TAB_EXIT_MS + 60);
 }
 
 let updateState: UpdateStatusState = {
@@ -1005,7 +1131,14 @@ interface CatalogSection {
   progress?: Map<string, number>;
   /** When set and `items` is empty, the heading is still drawn with this message under it instead of being skipped. */
   emptyText?: string;
+  /** Long grids only: draw a first batch now and append the rest as the user scrolls (see renderSections). */
+  progressive?: boolean;
 }
+
+const PROGRESSIVE_FIRST_BATCH = 48;
+const PROGRESSIVE_BATCH = 48;
+// Observers of the sections drawn by the last renderSections call; disconnected when the next render replaces them.
+let progressiveObservers: IntersectionObserver[] = [];
 
 function renderSections(
   sections: CatalogSection[],
@@ -1016,6 +1149,11 @@ function renderSections(
     onFavoriteToggled?: () => void;
   }
 ) {
+  // Safety net for every shelf and grid: whatever list a caller built, hidden 18+ titles are dropped here too.
+  const adultOn = isAdultEnabled();
+  sections.forEach((sec) => rememberAdultItems(sec.items)); // learn which ids are 18+ while they still carry the flag
+  sections = sections.map((sec) => ({ ...sec, items: filterByAdultSetting(sec.items, adultOn) }));
+
   const sectionHidesFav = (sec: CatalogSection) =>
     Boolean(
       (sec.options?.hideFavoriteButton ?? options?.hideFavoriteButton) ||
@@ -1025,6 +1163,11 @@ function renderSections(
   const leadItem = leadSection?.items[0];
   if (leadItem && leadSection) {
     renderHero(leadItem, sectionHidesFav(leadSection));
+  } else if (activeHeroItem && !isShowable(activeHeroItem)) {
+    // Nothing left to feature and the banner still shows a title that is now hidden: take it down.
+    activeHeroItem = null;
+    activeHeroKey = '';
+    heroBanner.style.display = 'none';
   }
 
   let heroHoverTimer: number | undefined;
@@ -1034,6 +1177,9 @@ function renderSections(
       renderHero(item, hideFav);
     }, 120);
   };
+
+  progressiveObservers.forEach((observer) => observer.disconnect());
+  progressiveObservers = [];
 
   const containerFrag = document.createDocumentFragment();
   let cardIndex = 0;
@@ -1063,29 +1209,67 @@ function renderSections(
     const row = document.createElement('div');
     row.className = 'carousel-row';
 
-    const rowFrag = document.createDocumentFragment();
-    for (const item of sec.items) {
-      const card = createCardElement(item, {
-        ...options,
-        ...sec.options,
-        progressPct: sec.progress?.get(item.id)
-      });
-      const img = card.querySelector('img');
-      if (img) {
-        img.decoding = 'async';
-        // Keep first ~10 cards eager so above-the-fold posters pop fast; lazy-load the rest
-        if (cardIndex >= 10) {
-          img.loading = 'lazy';
+    const buildCards = (items: MediaItem[]): DocumentFragment => {
+      const frag = document.createDocumentFragment();
+      for (const item of items) {
+        const card = createCardElement(item, {
+          ...options,
+          ...sec.options,
+          progressPct: sec.progress?.get(item.id)
+        });
+        const img = card.querySelector('img');
+        if (img) {
+          img.decoding = 'async';
+          // Keep first ~10 cards eager so above-the-fold posters pop fast; lazy-load the rest
+          if (cardIndex >= 10) {
+            img.loading = 'lazy';
+          }
         }
+        cardIndex++;
+
+        card.addEventListener('mouseenter', () => scheduleHeroUpdate(item, secHidesFav), { passive: true });
+        frag.appendChild(card);
       }
-      cardIndex++;
+      return frag;
+    };
 
-      card.addEventListener('mouseenter', () => scheduleHeroUpdate(item, secHidesFav), { passive: true });
-      rowFrag.appendChild(card);
-    }
+    const batched =
+      Boolean(sec.progressive) && sec.items.length > PROGRESSIVE_FIRST_BATCH && 'IntersectionObserver' in window;
+    let rendered = batched ? PROGRESSIVE_FIRST_BATCH : sec.items.length;
 
-    row.appendChild(rowFrag);
+    row.appendChild(buildCards(sec.items.slice(0, rendered)));
     section.appendChild(row);
+
+    if (batched) {
+      // A 1px marker under the grid. When it comes within ~900px of the viewport the next batch is appended; the
+      // marker moves down with it, and is re-observed so a tall window keeps filling until it is off screen.
+      const sentinel = document.createElement('div');
+      sentinel.setAttribute('aria-hidden', 'true');
+      sentinel.style.height = '1px';
+      section.appendChild(sentinel);
+
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (!entries.some((entry) => entry.isIntersecting)) return;
+          if (!sentinel.isConnected) {
+            observer.disconnect(); // this view was replaced
+            return;
+          }
+          row.appendChild(buildCards(sec.items.slice(rendered, rendered + PROGRESSIVE_BATCH)));
+          rendered += PROGRESSIVE_BATCH;
+          if (rendered >= sec.items.length) {
+            observer.disconnect();
+            sentinel.remove();
+            return;
+          }
+          observer.unobserve(sentinel);
+          observer.observe(sentinel);
+        },
+        { rootMargin: '900px 0px' }
+      );
+      observer.observe(sentinel);
+      progressiveObservers.push(observer);
+    }
     containerFrag.appendChild(section);
   }
 
@@ -1115,10 +1299,18 @@ function historyProgressPct(entry: WatchHistoryEntry): number {
   return Math.max(2, Math.min(100, (watched / duration) * 100));
 }
 
-/** With "Include 18+ Content" off, titles flagged 18+ are hidden from Home, Favorites and Watch History. They stay saved. */
+/** With "Include 18+ Content" off, titles flagged 18+ are hidden everywhere a card is drawn. They stay saved. */
 function isShowable(item: MediaItem): boolean {
-  return isAdultEnabled() || !item.isAdult;
+  return isAdultEnabled() || !isAdultItem(item);
 }
+
+/** Filters a card list by the current 18+ setting (a copy; the stored / cached list is never changed). */
+function visibleItems(items: readonly MediaItem[]): MediaItem[] {
+  return filterByAdultSetting(items, isAdultEnabled());
+}
+
+const visibleHistoryCount = (): number => getWatchHistorySorted().filter((entry) => isShowable(entry.item)).length;
+const visibleFavoritesCount = (): number => visibleItems(getFavorites()).length;
 
 function buildContinueWatching(): { items: MediaItem[]; progress: Map<string, number> } {
   const items: MediaItem[] = [];
@@ -1151,8 +1343,8 @@ function buildNewPicks(taken: Set<string>): MediaItem[] {
     affinity[item.category] = (affinity[item.category] ?? 0) + 1;
     signal += 1;
   };
-  getWatchHistorySorted().forEach((entry) => tally(entry.item));
-  getFavorites().forEach(tally);
+  getWatchHistorySorted().filter((entry) => isShowable(entry.item)).forEach((entry) => tally(entry.item));
+  visibleItems(getFavorites()).forEach(tally);
   const personalized = signal > 0;
 
   const recencyOf = (item: MediaItem) => {
@@ -1216,7 +1408,7 @@ function renderHomeRows(recs: MediaItem[], recsState: 'loading' | 'ready'): void
     if (key) taken.add(key);
   };
   cont.items.forEach(take);
-  const recItems = recs.filter((item) => !taken.has(item.id));
+  const recItems = visibleItems(recs).filter((item) => !taken.has(item.id));
   recItems.forEach(take);
   const picks = buildNewPicks(taken);
 
@@ -1281,13 +1473,29 @@ async function refreshCatalogView() {
     if (!carouselsContainer.querySelector('#pearl-settings-view')) renderSettingsView();
     return;
   }
+  if (activeCategory === 'adult' && !isAdultEnabled()) {
+    leaveAdultTab(); // the 18+ tab is gone while the setting is off
+    return;
+  }
   heroBanner.style.display = '';
 
   if (!isLocalFilterTab(activeCategory) && searchQuery.trim().length > 1) {
     carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">Searching "${searchQuery}"...</p>`;
-    const results = await searchAllCatalog(searchQuery);
+    const found = await searchAllCatalog(searchQuery);
     if (viewToken !== catalogViewToken) return;
-    renderSections([{ title: `Search Results for "${searchQuery}" (${results.length})`, items: results }], true);
+    // The 18+ tab only ever lists adult-flagged titles, search results included.
+    const results = activeCategory === 'adult' ? found.filter((item) => item.isAdult === true) : visibleItems(found);
+    renderSections(
+      [
+        {
+          title: `Search Results for "${searchQuery}" (${results.length})`,
+          items: results,
+          progressive: activeCategory === 'adult',
+          emptyText: 'No results found.'
+        }
+      ],
+      true
+    );
     return;
   }
 
@@ -1312,33 +1520,58 @@ async function refreshCatalogView() {
   } else if (activeCategory === 'all') {
     renderSections(
       [
-        { title: 'Trending Movies', items: moviesCache },
-        { title: 'Popular Anime (Live AniList)', items: animeCache },
-        { title: 'Top TV Shows', items: tvCache },
+        { title: 'Trending Movies', items: visibleItems(moviesCache) },
+        { title: 'Popular Anime (Live AniList)', items: visibleItems(animeCache) },
+        { title: 'Top TV Shows', items: visibleItems(tvCache) },
         { title: 'Live & Replay Sports', items: sportsCache }
       ],
       true
     );
   } else if (activeCategory === 'movie') {
-    if (moviesCache.length > 0) renderSections([{ title: `Movies (${moviesCache.length})`, items: moviesCache }], true);
+    const shownMovies = visibleItems(moviesCache);
+    if (shownMovies.length > 0) renderSections([{ title: `Movies (${shownMovies.length})`, items: shownMovies }], true);
     const fullMovies = await fetchCategoryMovies();
     if (activeCategory === 'movie' && fullMovies.length > 0) {
       moviesCache = fullMovies;
-      renderSections([{ title: `Movies (${fullMovies.length})`, items: fullMovies }], true);
+      const shownFull = visibleItems(fullMovies);
+      renderSections([{ title: `Movies (${shownFull.length})`, items: shownFull }], true);
     }
   } else if (activeCategory === 'anime') {
-    if (animeCache.length > 0) renderSections([{ title: `Anime (${animeCache.length})`, items: animeCache }], true);
+    const shownAnime = visibleItems(animeCache);
+    if (shownAnime.length > 0) renderSections([{ title: `Anime (${shownAnime.length})`, items: shownAnime }], true);
     const fullAnime = await fetchCategoryAnime();
     if (activeCategory === 'anime' && fullAnime.length > 0) {
       animeCache = fullAnime;
-      renderSections([{ title: `Anime (${fullAnime.length})`, items: fullAnime }], true);
+      const shownFull = visibleItems(fullAnime);
+      renderSections([{ title: `Anime (${shownFull.length})`, items: shownFull }], true);
     }
   } else if (activeCategory === 'tv') {
-    if (tvCache.length > 0) renderSections([{ title: `TV Shows (${tvCache.length})`, items: tvCache }], true);
+    const shownTV = visibleItems(tvCache);
+    if (shownTV.length > 0) renderSections([{ title: `TV Shows (${shownTV.length})`, items: shownTV }], true);
     const fullTV = await fetchCategoryTV();
     if (activeCategory === 'tv' && fullTV.length > 0) {
       tvCache = fullTV;
-      renderSections([{ title: `TV Shows (${fullTV.length})`, items: fullTV }], true);
+      const shownFull = visibleItems(fullTV);
+      renderSections([{ title: `TV Shows (${shownFull.length})`, items: shownFull }], true);
+    }
+  } else if (activeCategory === 'adult') {
+    const cachedAdult = readAdultCache();
+    if (cachedAdult) {
+      adultCache = cachedAdult;
+      renderSections([{ title: `18+ (${cachedAdult.length})`, items: cachedAdult, progressive: true }], true);
+    } else {
+      if (adultCache.length > 0) {
+        renderSections([{ title: `18+ (${adultCache.length})`, items: adultCache, progressive: true }], true);
+      }
+      else carouselsContainer.innerHTML = renderCatalogSkeletonGrid();
+      const items = await loadAdultCatalog();
+      if (viewToken !== catalogViewToken || activeCategory !== 'adult') return;
+      if (items.length > 0) {
+        adultCache = items;
+        renderSections([{ title: `18+ (${items.length})`, items, progressive: true }], true);
+      } else if (adultCache.length === 0) {
+        showEmptyMessage('No 18+ titles found right now.');
+      }
     }
   } else if (activeCategory === 'sports') {
     renderSections([{ title: 'Live & Replay Sports', items: sportsCache }], true);
@@ -1356,7 +1589,7 @@ async function refreshCatalogView() {
       carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">No Live TV channels available.</p>`;
     }
   } else if (activeCategory === 'favorites') {
-    const allFavs = getFavorites().filter(isShowable);
+    const allFavs = visibleItems(getFavorites());
     if (allFavs.length === 0) {
       carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">No favorites yet. Click ♥ on any card to save it here.</p>`;
       return;
@@ -1382,7 +1615,7 @@ async function refreshCatalogView() {
     );
   } else if (activeCategory === 'history') {
     const historyEntries = getWatchHistorySorted();
-    const allHistoryItems = historyEntries.map((entry) => entry.item).filter(isShowable);
+    const allHistoryItems = visibleItems(historyEntries.map((entry) => entry.item));
     if (allHistoryItems.length === 0) {
       carouselsContainer.innerHTML = `<p style="color: var(--text-muted);">No watch history yet. Start watching to track progress.</p>`;
       return;
@@ -1417,6 +1650,7 @@ let modalSession = 0;
 // and remembers the home view's scroll position and focus so Back lands exactly where the user left.
 // ---------------------------------------------------------------------------
 let detailViewOpen = false;
+let currentDetailItem: MediaItem | null = null; // the title the detail page is showing (cleared when it closes)
 let detailReturnScrollY = 0;
 let detailReturnFocus: HTMLElement | null = null;
 let detailFavoritesChanged = false; // the hero heart was toggled: home cards must be re-synced on return
@@ -1451,6 +1685,7 @@ function closeDetailView(): void {
   if (!detailViewOpen) return;
   detailViewOpen = false;
   modalSession++; // late async results for this page must not touch the next one
+  currentDetailItem = null;
   detailView.hidden = true;
   detailBody.innerHTML = '';
   document.body.classList.remove('detail-open');
@@ -1606,8 +1841,10 @@ function createEpisodeCard(
 ): HTMLElement {
   const card = document.createElement('div');
   card.className = 'episode-card';
+  card.style.cursor = 'pointer';
   card.tabIndex = 0;
   card.setAttribute('role', 'button');
+  card.setAttribute('aria-pressed', 'false'); // flipped by markActiveEpisode when the card is the armed (selected) one
   card.dataset.episode = String(ep.episode);
   card.dataset.season = String(ep.season);
   card.dataset.mediaId = item.id;
@@ -1675,6 +1912,7 @@ function createEpisodeCard(
   const watchBtn = document.createElement('button');
   watchBtn.type = 'button';
   watchBtn.className = 'episode-watch-toggle';
+  watchBtn.style.cursor = 'pointer';
   watchBtn.innerHTML = WATCHED_CHECK_SVG;
   setWatchToggleState(watchBtn, watched);
 
@@ -1708,6 +1946,9 @@ function createEpisodeCard(
 let lastDetailHistoryMode = false; // the detail page currently / last open was the Continue Watching (history) one
 
 async function openDetailModal(item: MediaItem, options?: { historyMode?: boolean }) {
+  // 18+ titles are hidden while the setting is off, so no path (card, hero, "back to details") may open one.
+  if (!isShowable(item)) return;
+  currentDetailItem = item;
   const session = ++modalSession;
   const historyMode = Boolean(options?.historyMode);
   lastDetailHistoryMode = historyMode;
@@ -1804,11 +2045,18 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
   const rowFor = new Map<StreamingSource, HTMLElement>();
   let streamsComplete = false; // true once the torrent search has finished too
   let pendingAutoPlayKey: string | null = null; // episode whose card was clicked and is waiting for its links
+  // Two-click flow: the first click on a card only "arms" it (selects it and shows its sources); a second click on the
+  // armed card plays. This is the user's own choice, separate from `selectedEpisode`, which also holds the default
+  // (resume target / episode 1) that is loaded without any click. Lives in this closure, so it is gone whenever the
+  // page is closed or another show is opened.
+  let armedEpisodeKey: string | null = null;
+  const episodeKey = (season: number | undefined, episode: number) => `${item.id}:${season ?? 0}:${episode}`;
 
   const pickPreferred = () =>
     choosePreferredStream(renderedStreams, getLastSource(item.id), streamsComplete, pearlSettings.sourceMode);
 
-  // Play / Resume: the source last used if it is listed, else the best one (Vidrift -> VidLink -> VidSrc -> rest).
+  // Play / Resume: the source last used if it is listed (a saved preference whose source no longer exists is ignored),
+  // else the best one: index 0 of the ordered list = VidRift -> VidLink -> VidSrc -> rest.
   playBtn?.addEventListener('click', () => {
     const pick = pickPreferred() ?? renderedStreams[0];
     (pick ? rowFor.get(pick) : streamList.querySelector<HTMLElement>('.source-row'))?.click();
@@ -1865,11 +2113,10 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
       sourcesContext.textContent = !isSeries ? '' : item.category === 'tv' ? `S${streamSeason} • E${streamEpisode}` : `Ep ${streamEpisode}`;
     }
     if (playBtn) {
-      const savedSeconds = Number(
-        getWatchHistoryEntry(item.id)?.episodes?.[episodeProgressKey(streamSeason, streamEpisode)]?.secondsWatched ?? 0
-      );
+      const savedEp = getWatchHistoryEntry(item.id)?.episodes?.[episodeProgressKey(streamSeason, streamEpisode)];
+      const savedSeconds = Number(savedEp?.secondsWatched ?? 0);
       playBtn.disabled = true;
-      playBtn.textContent = savedSeconds > HISTORY_START_MARK_SECONDS ? '▶ Resume' : '▶ Play';
+      playBtn.textContent = savedSeconds > HISTORY_START_MARK_SECONDS && !savedEp?.completed ? '▶ Resume' : '▶ Play';
     }
     rerenderStreams = null; // the previous episode's rows are gone; the filter button must not rerender them
     renderedStreams = [];
@@ -1945,6 +2192,7 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
             <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 3px;">
               ${isHttp ? 'Instant HTTP / Embed' : `Size: ${stream.size} • Seeders: ${stream.seeders}`}
             </div>
+            ${renderSourceTags(stream)}
           </div>
           <div class="stream-badges">
             <span class="pill quality">${stream.quality}</span>
@@ -2011,7 +2259,21 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
   const markActiveEpisode = () => {
     episodeGrid?.querySelectorAll<HTMLElement>('.episode-card').forEach((card) => {
       card.classList.toggle('active', Number(card.dataset.episode) === selectedEpisode);
+      const armed = armedEpisodeKey === episodeKey(Number(card.dataset.season), Number(card.dataset.episode));
+      card.classList.toggle('selected', armed);
+      card.setAttribute('aria-pressed', String(armed));
     });
+  };
+
+  // Brief pulse on the sources panel so it is obvious where to pick a source after the first click.
+  let sourcesPulseTimer = 0;
+  const pulseSourcesPanel = () => {
+    const panel = sourcesContext?.closest<HTMLElement>('.sources-panel');
+    if (!panel) return;
+    if (panel instanceof HTMLDetailsElement) panel.open = true;
+    panel.classList.add('sources-attention');
+    window.clearTimeout(sourcesPulseTimer);
+    sourcesPulseTimer = window.setTimeout(() => panel.classList.remove('sources-attention'), 1400);
   };
 
   const selectEpisode = (ep: EpisodeInfo) => {
@@ -2022,10 +2284,25 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
     loadStreamsForSelection();
   };
 
-  // Continue Watching: clicking an episode card plays it right away (the source last used, else the best one). On
-  // the full page a click still only selects the episode so its links can be browsed.
-  const selectEpisodeAndPlay = (ep: EpisodeInfo) => {
+  // Every episode card (Continue Watching and full details page, all seasons) is created with this handler.
+  // First click: select the episode and show its sources, so the user can pick one. Second click on the selected card:
+  // play it (the source last used, else the best one). A click on another card just moves the selection.
+  const handleEpisodeCardClick = (ep: EpisodeInfo) => {
     const key = `${ep.season}:${ep.episode}`;
+    const armedKey = episodeKey(ep.season, ep.episode);
+
+    if (armedEpisodeKey !== armedKey) {
+      armedEpisodeKey = armedKey;
+      pendingAutoPlayKey = null; // a play queued for a previously clicked episode must not fire
+      if (lastLoadedEpisodeKey === key) {
+        markActiveEpisode(); // its links are already listed (or loading): nothing to refetch
+      } else {
+        selectEpisode(ep); // also refreshes the card states and loads this episode's links
+      }
+      pulseSourcesPanel();
+      return;
+    }
+
     if (lastLoadedEpisodeKey === key && renderedStreams.length > 0) {
       const pick = pickPreferred();
       if (pick) {
@@ -2117,7 +2394,7 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
     const addCards = (list: EpisodeInfo[]) =>
       list.forEach((ep) => {
         const progress = entry?.episodes?.[episodeProgressKey(ep.season, ep.episode)];
-        frag.appendChild(createEpisodeCard(item, ep, historyMode ? selectEpisodeAndPlay : selectEpisode, progress));
+        frag.appendChild(createEpisodeCard(item, ep, handleEpisodeCardClick, progress));
       });
 
     if (historyMode) {
@@ -2141,6 +2418,7 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
   const loadEpisodes = async () => {
     const gen = ++episodeGeneration;
     lastLoadedEpisodeKey = '';
+    armedEpisodeKey = null; // season switch / first load: nothing is armed until the user clicks a card
     // Selection is changing (season switch / first load): invalidate in-flight stream loads and clear the
     // old episode's links so they can't be filtered or clicked while the new season's episodes load.
     loadGeneration++;
@@ -2294,6 +2572,11 @@ let currentDurationSeconds: number | undefined;
 const PROGRESS_SAVE_INTERVAL_MS = 5000;
 let lastKnownPlaybackSeconds = 0;
 let autoWatchedKey = ''; // episode already auto-marked watched in this play session (a manual un-mark must stick)
+// Credits-based auto-complete (credits.ts): real playback seen inside the predicted credits window.
+let creditsCompletedKey = ''; // episode already auto-completed in this play session
+let creditsTailPos: number | null = null; // position at the previous tick (null = no tick seen yet)
+let creditsTailAt = 0; // wall-clock time of the previous tick
+let playedInTailSec = 0;
 let lastProgressSaveAt = 0;
 let allowProgressReset = false; // true only after an explicit restart of the current episode
 
@@ -3370,6 +3653,7 @@ function restartCurrentFromBeginning(): void {
   currentPlaybackSeconds = 0;
   lastKnownPlaybackSeconds = 0;
   allowProgressReset = true; // explicit restart: let progress start over from 0
+  resetCreditsTracking(); // the episode may reach its credits (and complete) again
   embedFallbackBaseSeconds = 0;
   embedFallbackElapsedMs = 0;
   currentResumeSeconds = 0;
@@ -3664,6 +3948,7 @@ function startPlayback(
   lastProgressSaveAt = 0;
   allowProgressReset = false;
   autoWatchedKey = ''; // new play session: the episode may be auto-marked again
+  resetCreditsTracking();
   embedFallbackElapsedMs = 0;
   embedFallbackBaseSeconds = 0;
   embedReportedPosition = false;
@@ -3939,6 +4224,7 @@ subSelect.addEventListener('change', () => {
 });
 
 ensureSettingsTab();
+syncAdultTab(isAdultEnabled(), false);
 
 document.getElementById('category-tabs')?.addEventListener('click', (e) => {
   const target = e.target as HTMLElement;
@@ -4041,6 +4327,91 @@ function markLeftEpisodeWatched(): void {
   autoMarkEpisodeWatched();
 }
 
+function resetCreditsTracking(): void {
+  creditsCompletedKey = '';
+  creditsTailPos = null;
+  creditsTailAt = 0;
+  playedInTailSec = 0;
+}
+
+// Runtime from the catalog (TMDB / AniList), in seconds. Used only when the player reports no duration; it is an
+// estimate, so it is never stored as the episode's durationSeconds. Per-episode runtime wins over the show's.
+function catalogRuntimeSeconds(): number | undefined {
+  const sources: unknown[] = [
+    getSeasonEpisodesList(currentPlaySeason).find((e) => e.episode === currentPlayEpisode),
+    currentBaseItem ?? currentPlayItem
+  ];
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    const r = src as { runtimeMinutes?: unknown; runtime?: unknown; duration?: unknown }; // all in minutes
+    for (const v of [r.runtimeMinutes, r.runtime, r.duration]) {
+      const minutes = Number(v);
+      if (Number.isFinite(minutes) && minutes >= 1 && minutes <= 600) return Math.round(minutes * 60);
+    }
+  }
+  return undefined;
+}
+
+// Adds to playedInTailSec only for real playback: the position must advance about as fast as the wall clock, so a
+// seek (forward jump, or resuming right at the end) counts for nothing. Leaving the window resets the count.
+function trackCreditsTail(positionSec: number, durationSec: number, kind: CreditsKind): void {
+  const now = Date.now();
+  const tailStart = creditsWindowStartSec(durationSec, kind);
+  // Half-way floor: a bogus or tiny reported duration must never put the whole video inside the "credits".
+  const windowStart = Math.max(tailStart, durationSec / 2);
+  if (positionSec < windowStart) {
+    playedInTailSec = 0;
+  } else if (creditsTailPos !== null) {
+    const advanced = positionSec - creditsTailPos;
+    const wallSec = (now - creditsTailAt) / 1000;
+    if (advanced > 0 && advanced <= wallSec * 1.5 + 1) {
+      playedInTailSec += Math.min(advanced, positionSec - windowStart);
+    }
+  }
+  creditsTailPos = positionSec;
+  creditsTailAt = now;
+}
+
+// Credits reached: episode complete. Storing the `completed` flag is what clears the resume point
+// (getResumePositionSeconds ignores completed episodes); marking it watched is what moves Continue Watching on to
+// the next episode (resolveResumeTarget).
+function completeCurrentEpisode(base: MediaItem): void {
+  if (pearlSettings.recordWatchHistory) {
+    const seconds = Math.max(lastKnownPlaybackSeconds, currentDurationSeconds ?? 0);
+    const epTitle = getSeasonEpisodesList(currentPlaySeason).find((e) => e.episode === currentPlayEpisode)?.title;
+    lastProgressSaveAt = Date.now();
+    recordWatchProgress(base, currentPlaySeason, currentPlayEpisode, seconds, currentDurationSeconds, epTitle, {
+      completed: true
+    });
+    // After an explicit restart, later ticks would otherwise save with allowReset and wipe the completed flag.
+    allowProgressReset = false;
+  }
+  autoMarkEpisodeWatched();
+}
+
+function evaluateEpisodeAutoComplete(positionSec: number, durationSec: number | undefined): void {
+  const base = currentBaseItem ?? currentPlayItem;
+  if (!base || !durationSec || durationSec <= 0) return;
+  const kind = resolveCreditsKind(base.category, durationSec);
+  if (!kind) return;
+
+  trackCreditsTail(positionSec, durationSec, kind);
+  const key = `${base.category}:${base.id}:S${currentPlaySeason}:E${currentPlayEpisode}`;
+  if (
+    !shouldAutoCompleteEpisode({
+      currentTimeSec: positionSec,
+      durationSec,
+      playedInTailSec,
+      kind,
+      alreadyCompleted: creditsCompletedKey === key
+    })
+  ) {
+    return;
+  }
+  creditsCompletedKey = key;
+  completeCurrentEpisode(base);
+}
+
 function handlePlayerProgressUpdate(currentSeconds: number, durationSeconds?: number, force = false) {
   currentPlaybackSeconds = Math.max(0, currentSeconds);
   lastKnownPlaybackSeconds = currentPlaybackSeconds;
@@ -4049,16 +4420,8 @@ function handlePlayerProgressUpdate(currentSeconds: number, durationSeconds?: nu
   }
   updateEpisodeNavButtons();
   saveWatchProgress(force);
-  // Last 30 seconds of the episode. The half-way floor keeps a bogus or tiny reported duration (a few seconds of
-  // intro, a placeholder value) from counting an episode as finished the moment it starts.
-  if (
-    currentDurationSeconds &&
-    currentDurationSeconds > 0 &&
-    currentPlaybackSeconds >= currentDurationSeconds / 2 &&
-    currentDurationSeconds - currentPlaybackSeconds <= EPISODE_WATCHED_REMAINING_SECONDS
-  ) {
-    autoMarkEpisodeWatched();
-  }
+  // Credits-based auto-complete (credits.ts). Embeds that report a position but no duration use the catalog runtime.
+  evaluateEpisodeAutoComplete(currentPlaybackSeconds, currentDurationSeconds ?? catalogRuntimeSeconds());
 }
 
 // Embeds that don't report a position: count the time the embed is actually playing audio. The host reports
@@ -4071,7 +4434,8 @@ function embedFallbackTick(): void {
   embedFallbackLastTick = now;
 
   if (playerMode !== 'iframe' || !document.body.classList.contains('iframe-mode')) return;
-  if (document.hidden || embedReportedPosition || !currentPlayItem) return;
+  // Hidden tab or unfocused window: the wall clock keeps running but the viewer may have walked away, so pause.
+  if (document.hidden || !document.hasFocus() || embedReportedPosition || !currentPlayItem) return;
   // Inside the desktop app, only count while audio is really playing, but only if the host reports that. A host
   // that never sends AUDIO_STATE would otherwise leave documentPlayingAudio false forever, nothing would be
   // counted and history would stay at the 2s start mark. In a plain browser (no host), or with a host that
@@ -4082,6 +4446,8 @@ function embedFallbackTick(): void {
   embedFallbackElapsedMs += delta;
   lastKnownPlaybackSeconds = embedFallbackBaseSeconds + embedFallbackElapsedMs / 1000;
   saveWatchProgress(false);
+  // No duration from the embed: scale the elapsed-time position against the catalog runtime.
+  evaluateEpisodeAutoComplete(lastKnownPlaybackSeconds, currentDurationSeconds ?? catalogRuntimeSeconds());
 }
 embedFallbackLastTick = Date.now();
 window.setInterval(embedFallbackTick, 1000);
@@ -4243,6 +4609,7 @@ function syncInPlayerEpisode(event: MessageEvent, msg: any): boolean {
   allowProgressReset = false;
   currentDurationSeconds = undefined;
   embedFallbackElapsedMs = 0;
+  resetCreditsTracking();
   vidsrcAdvanceKey = '';
   {
     const saved = Number(

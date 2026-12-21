@@ -528,6 +528,118 @@ export async function fetchCategoryAnime(): Promise<MediaItem[]> {
   });
 }
 
+// ---------- 18+ tab ----------
+const ADULT_ANILIST_PAGES = 6; // 50 titles per page, all adult
+const ADULT_TMDB_PAGES = 15; // 20 results per page, of which only the adult-flagged ones are kept
+
+/**
+ * Titles for the 18+ tab: adult-flagged only, never the SFW lists and never the sample catalog.
+ *  - AniList: `isAdult: true` is a real server-side filter, so it returns only 18+ anime.
+ *  - TMDB: there is no adult-only filter. Discover with `include_adult=true` still mixes in ordinary titles, so the
+ *    results are cut down to entries whose `adult` flag is true.
+ * Returns [] while the 18+ setting is off. Cached under its own key (`cat:adult:18`), so it can never be served to, or
+ * collide with, the normal category lists; clearCardCaches() drops it with the rest.
+ */
+export async function fetchAdultCatalog(): Promise<MediaItem[]> {
+  if (!isAdultEnabled()) return [];
+  const cacheKey = 'cat:adult:18';
+  const cached = getCachedCards(cacheKey);
+  if (cached) return cached;
+
+  return runDeduped(cacheKey, async () => {
+    const animeQuery = `
+      query ($page: Int, $isAdult: Boolean) {
+        Page(page: $page, perPage: 50) {
+          media(type: ANIME, sort: [TRENDING_DESC, POPULARITY_DESC], isAdult: $isAdult) {
+            id
+            idMal
+            title { english romaji }
+            seasonYear
+            averageScore
+            bannerImage
+            coverImage { extraLarge }
+            description(asHtml: false)
+            isAdult
+          }
+        }
+      }
+    `;
+    const tmdbKey = TMDB_API_KEY.trim();
+
+    const [animeSettled, movieSettled] = await Promise.all([
+      Promise.allSettled(
+        Array.from({ length: ADULT_ANILIST_PAGES }, (_, i) =>
+          withDeadline(
+            nativePostJson(ANILIST_URL, { query: animeQuery, variables: { page: i + 1, isAdult: true } }),
+            CATALOG_TIMEOUT
+          )
+        )
+      ),
+      Promise.allSettled(
+        tmdbKey
+          ? Array.from({ length: ADULT_TMDB_PAGES }, (_, i) =>
+              withDeadline(
+                nativeFetchJson(
+                  `${TMDB_BASE}/discover/movie?api_key=${tmdbKey}&include_adult=true&sort_by=popularity.desc&page=${i + 1}`
+                ),
+                CATALOG_TIMEOUT
+              )
+            )
+          : []
+      )
+    ]);
+
+    const items: MediaItem[] = [];
+
+    const seenAnime = new Set<number>();
+    for (const res of animeSettled) {
+      if (res.status !== 'fulfilled') continue;
+      for (const a of res.value?.data?.Page?.media || []) {
+        if (!a?.id || a.isAdult !== true || seenAnime.has(a.id)) continue;
+        seenAnime.add(a.id);
+        items.push({
+          id: `anilist-${a.id}`,
+          malId: a.idMal || undefined,
+          title: a.title?.english || a.title?.romaji || 'Untitled',
+          category: 'anime',
+          year: a.seasonYear || 2026,
+          rating: a.averageScore ? (a.averageScore / 10).toFixed(1) : 'N/A',
+          backdrop: a.bannerImage || a.coverImage?.extraLarge || '',
+          poster: a.coverImage?.extraLarge || '',
+          overview: (a.description || '').replace(/<[^>]*>?/gm, ''),
+          isAdult: true,
+          streams: []
+        });
+      }
+    }
+
+    const seenMovies = new Set<number>();
+    for (const res of movieSettled) {
+      if (res.status !== 'fulfilled') continue;
+      for (const m of res.value?.results || []) {
+        if (!m?.id || m.adult !== true || seenMovies.has(m.id)) continue;
+        seenMovies.add(m.id);
+        items.push({
+          id: `tmdb-movie-${m.id}`,
+          title: m.title,
+          category: 'movie',
+          year: m.release_date ? Number(m.release_date.slice(0, 4)) : 2026,
+          rating: m.vote_average ? m.vote_average.toFixed(1) : 'N/A',
+          backdrop: m.backdrop_path ? `${TMDB_IMG}/w1280${m.backdrop_path}` : '',
+          poster: m.poster_path ? `${TMDB_IMG}/w500${m.poster_path}` : '',
+          overview: m.overview || 'No description available.',
+          isAdult: true,
+          streams: []
+        });
+      }
+    }
+
+    // Unlike the category lists there is no sample-catalog fallback: an empty result stays empty.
+    setCachedCards(cacheKey, items);
+    return items;
+  });
+}
+
 export async function fetchImdbId(item: MediaItem): Promise<string | null> {
   if (!TMDB_API_KEY.trim()) return null;
 

@@ -399,22 +399,50 @@ public partial class MainWindow : Window
     // AdShield.Classify, so blocking can only ever hit third-party ad / tracker hosts.
     // ---------------------------------------------------------------------------------------------------------------
 
+    // File log (Release-safe; Debug.WriteLine is compiled out of Release builds): %LocalAppData%\Pearl\adshield.log.
+    // Stops growing at 256 KB. Delete the file to start a fresh capture.
+    private static readonly string ShieldLogPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pearl", "adshield.log");
+
+    internal static void LogShield(string message)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ShieldLogPath)!);
+            var fi = new FileInfo(ShieldLogPath);
+            if (fi.Exists && fi.Length > 256 * 1024) return;
+            File.AppendAllText(ShieldLogPath, $"[{DateTime.Now:HH:mm:ss.fff}] {message}\n");
+        }
+        catch { }
+    }
+
+    // True when the shield should act on traffic: it is on AND the active embed is not allowlisted (vidsrc.sh). For an
+    // allowlisted embed this is false, so every handler behaves exactly as it does with the shield switched off.
+    private bool ShieldActive => _adShieldEnabled && !AdShield.IsBlockerAllowlisted(_adShieldEmbedHost);
+
     private void ApplyAdShieldFilter()
     {
         var core = WebUI.CoreWebView2;
         if (core == null) return;
 
         // The filter is only registered while the shield is on, so a disabled shield adds zero per-request overhead.
-        if (_adShieldEnabled && !_adShieldFilterActive)
+        // It is also left off while an allowlisted embed (vidsrc.sh) is the active source, so that player's network
+        // traffic is not intercepted at all and behaves exactly as it does with the shield turned off.
+        bool wantFilter = ShieldActive;
+
+        if (wantFilter && !_adShieldFilterActive)
         {
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             _adShieldFilterActive = true;
         }
-        else if (!_adShieldEnabled && _adShieldFilterActive)
+        else if (!wantFilter && _adShieldFilterActive)
         {
             core.RemoveWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             _adShieldFilterActive = false;
         }
+
+        LogShield($"state: enabled={_adShieldEnabled} embedHost={_adShieldEmbedHost ?? "(none)"} " +
+                  $"shieldActive={ShieldActive} filterRegistered={_adShieldFilterActive}");
     }
 
     private void HandleSetAdShield(JsonElement root)
@@ -469,15 +497,23 @@ public partial class MainWindow : Window
         // embed players are loaded in the iframe itself and never need a second window.
         args.Handled = true;
 
-        if (!_adShieldEnabled) return;
-
         string domain = Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri) ? uri.Host.ToLowerInvariant() : "";
+
+        // Allowlisted sources (vidsrc.sh): the popup is still suppressed (exactly what happens with the shield off) but
+        // is neither reported nor counted as a block.
+        if (!ShieldActive || AdShield.IsBlockerAllowlisted(domain))
+        {
+            LogShield($"popup suppressed, not reported: {args.Uri} | embed={_adShieldEmbedHost ?? "(none)"} enabled={_adShieldEnabled}");
+            return;
+        }
+
+        LogShield($"popup blocked: {args.Uri} | embed={_adShieldEmbedHost ?? "(none)"}");
         PostAdBlocked(args.Uri ?? "", domain, "Popup");
     }
 
     private void WebUI_WebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs args)
     {
-        if (!_adShieldEnabled) return;
+        if (!ShieldActive) return;
 
         try
         {
@@ -492,6 +528,7 @@ public partial class MainWindow : Window
             // An empty 200 script (or a 204 for pixels/beacons/frames) is a "successful" load, so players never hit
             // an anti-adblock error path or stall waiting on a request that was dropped.
             args.Response = AdShield.CreateBlockedResponse(WebUI.CoreWebView2.Environment, isScript);
+            LogShield($"blocked {category}: {args.Request.Uri} | embed={_adShieldEmbedHost ?? "(none)"}");
             PostAdBlocked(args.Request.Uri, uri.Host.ToLowerInvariant(), category);
         }
         catch
@@ -502,7 +539,25 @@ public partial class MainWindow : Window
 
     private void WebUI_FrameNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
     {
-        if (!_adShieldEnabled) return;
+        try
+        {
+            // A frame heading to an allowlisted host (vidsrc.sh) makes it the active embed right now, so the bypass
+            // never depends on the UI's SET_AD_SHIELD message having arrived first (or arriving at all).
+            if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var navUri))
+            {
+                string navHost = navUri.Host.ToLowerInvariant();
+                if (AdShield.IsBlockerAllowlisted(navHost) && !AdShield.IsBlockerAllowlisted(_adShieldEmbedHost))
+                {
+                    _adShieldEmbedHost = navHost;
+                    _adShieldEmbedDomain = AdShield.RegistrableDomain(navHost);
+                    LogShield($"allowlisted embed detected from frame navigation: {e.Uri}");
+                    ApplyAdShieldFilter();
+                }
+            }
+        }
+        catch { }
+
+        if (!ShieldActive) return;
 
         try
         {
@@ -513,6 +568,7 @@ public partial class MainWindow : Window
             // Off-host redirect inside an embed iframe (store.steampowered.com, youtube.com, opera.com ...): cancel it so the
             // iframe keeps its current page instead of landing on a "refused to connect" error page.
             e.Cancel = true;
+            LogShield($"blocked frame navigation: {e.Uri} | embed={_adShieldEmbedHost ?? "(none)"}");
             PostAdBlocked(e.Uri, uri.Host.ToLowerInvariant(), "Popup");
         }
         catch
@@ -1414,6 +1470,20 @@ internal static class AdShield
 
     private static readonly string[] AllowedHostLabelPrefixes = { "vidlink", "vidsrc" };
 
+    // Blocker bypass allowlist. Easy to extend: add another VidSrc helper/CDN domain here if one still gets blocked.
+    // Matches the host itself or any subdomain (host == "vidsrc.sh" || host.EndsWith(".vidsrc.sh")).
+    private static readonly string[] BlockerAllowlistHosts = { "vidsrc.sh" };
+
+    public static bool IsBlockerAllowlisted(string? host)
+    {
+        if (string.IsNullOrEmpty(host)) return false;
+        foreach (var allowed in BlockerAllowlistHosts)
+        {
+            if (host == allowed || host.EndsWith("." + allowed, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
     // Never blocked: media and caption assets, whatever host serves them.
     private static readonly string[] MediaExtensions =
     {
@@ -1467,6 +1537,14 @@ internal static class AdShield
             if (path.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) return null;
         }
 
+        // Allowlisted host, or any request made while an allowlisted embed is the active source: never blocked.
+        if (IsBlockerAllowlisted(host) || IsBlockerAllowlisted(activeEmbedHost))
+        {
+            if (MatchesDomainSet(host, AdDomains) || MatchesDomainSet(host, TrackerDomains))
+                MainWindow.LogShield($"allowlisted (would have blocked): {uri} | embed={activeEmbedHost}");
+            return null;
+        }
+
         if (IsAllowedHost(host, activeEmbedHost, activeEmbedDomain)) return null;
 
         if (MatchesDomainSet(host, AdDomains)) return "Ad";
@@ -1481,7 +1559,16 @@ internal static class AdShield
         if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return false;
 
         string host = uri.Host.ToLowerInvariant();
-        return FirstPartyHosts.Contains(host) || IsAllowedHost(host, activeEmbedHost, activeEmbedDomain);
+        if (FirstPartyHosts.Contains(host)) return true;
+
+        if (IsBlockerAllowlisted(host) || IsBlockerAllowlisted(activeEmbedHost))
+        {
+            if (!IsAllowedHost(host, activeEmbedHost, activeEmbedDomain))
+                MainWindow.LogShield($"allowlisted frame navigation: {uri} | embed={activeEmbedHost}");
+            return true;
+        }
+
+        return IsAllowedHost(host, activeEmbedHost, activeEmbedDomain);
     }
 
     public static bool LooksLikeScript(Uri uri) =>

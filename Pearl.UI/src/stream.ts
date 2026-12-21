@@ -196,6 +196,8 @@ export interface SourceTemplate {
   movieTemplate: string;
   tvTemplate: string;
   sandbox?: string | false;
+  /** Content-type pills shown next to the source in the links list (e.g. 'Movies', 'Anime'). */
+  tags?: string[];
 }
 
 // vidsrc.cc was replaced by vidsrc.sh (https://vidsrc.sh/vidsrc/docs/). Saved sources win over DEFAULT_EMBED_SOURCES
@@ -282,20 +284,32 @@ export interface EmbedSourceTemplate {
   movieTemplate: string;
   tvTemplate: string;
   sandbox?: string | false;
+  /** Content-type pills shown next to the source in the links list. */
+  tags?: string[];
 }
 
+// Content-type tags. 'Limited Anime' marks partial anime coverage (styled with its own amber tint).
+const TAGS_FULL_COVERAGE = ['Movies', 'TV Shows', 'Anime'];
+const TAGS_LIMITED_ANIME = ['Movies', 'TV Shows', 'Limited Anime'];
+export const TORRENT_SOURCE_TAGS = ['All'];
+
+// Default order = default selection order: VidRift (index 0), VidLink, VidSrc, then the rest in their existing order.
+// Pearl also ranks by name at display time (orderEmbedsByPreference in main.ts), so saved lists and the built-in
+// VidRift / VidSrc entries follow the same order.
 const DEFAULT_EMBED_SOURCES: EmbedSourceTemplate[] = [
   {
     name: 'VidRift',
     movieTemplate: 'https://embed.vidrift.net/embed/movie/{id}',
     tvTemplate: 'https://embed.vidrift.net/embed/tv/{id}/{s}/{e}',
     sandbox: false,
+    tags: TAGS_FULL_COVERAGE,
   },
   {
     name: 'VidLink',
     movieTemplate: 'https://vidlink.pro/movie/{id}?primaryColor=7dd3fc&autoplay=true',
     tvTemplate: 'https://vidlink.pro/tv/{id}/{s}/{e}?primaryColor=7dd3fc&autoplay=true',
     sandbox: 'allow-scripts allow-same-origin allow-forms allow-presentation',
+    tags: TAGS_FULL_COVERAGE,
   },
   {
     name: 'VidSrc',
@@ -304,6 +318,7 @@ const DEFAULT_EMBED_SOURCES: EmbedSourceTemplate[] = [
     movieTemplate: 'https://vidsrc.sh/embed/movie/{id}',
     tvTemplate: 'https://vidsrc.sh/embed/tv/{id}/{s}/{e}',
     sandbox: false, // like VidRift: the player does not run inside a sandboxed iframe
+    tags: TAGS_LIMITED_ANIME,
   },
   {
     name: 'AutoEmbed',
@@ -318,6 +333,30 @@ const DEFAULT_EMBED_SOURCES: EmbedSourceTemplate[] = [
     sandbox: 'allow-scripts allow-same-origin allow-forms allow-presentation',
   },
 ];
+
+// Tags for a listed HTTP / embed source. A saved source's own tags win; the built-in providers (including the
+// Vidrift / VidSrc.sh entries main.ts builds itself) are matched by label or host; anything else has none.
+const PROVIDER_TAG_RULES: { re: RegExp; tags: string[] }[] = [
+  { re: /vidrift/i, tags: TAGS_FULL_COVERAGE },
+  { re: /vidlink/i, tags: TAGS_FULL_COVERAGE },
+  { re: /vidsrc/i, tags: TAGS_LIMITED_ANIME }
+];
+
+export function getSourceTags(label: string, url: string): string[] {
+  const name = label.split(' \u2022 ')[0].trim();
+  const saved = getSavedSources().find((s) => s?.name === name);
+  if (saved && Array.isArray(saved.tags)) return saved.tags.filter((t) => typeof t === 'string' && t.trim() !== '');
+  let host = '';
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    // not a URL: label only
+  }
+  const rule = PROVIDER_TAG_RULES.find((r) => r.re.test(`${name} ${host}`));
+  if (rule) return rule.tags;
+  const def = DEFAULT_EMBED_SOURCES.find((d) => d.name.toLowerCase() === name.toLowerCase());
+  return def?.tags ?? [];
+}
 
 interface TmdbMatch {
   tmdbId: number;

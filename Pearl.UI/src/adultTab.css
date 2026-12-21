@@ -1,0 +1,66 @@
+/* 18+ tab (#category-tabs > .tab.tab-adult). main.ts adds it when "Include 18+ Content" turns on and removes it once the
+   exit animation has played. It borrows every look from .tab; these rules only add the enter / exit motion.
+   --tab-adult-gap is set from JS to the tab bar's column gap, so the tab's slot collapses to nothing rather than
+   leaving a gap behind. Properties left out of `to` (enter) / `from` (exit) use the tab's normal computed values. */
+.tab-adult {
+  white-space: nowrap;
+}
+
+.tab-adult.is-entering,
+.tab-adult.is-leaving {
+  overflow: hidden;
+}
+
+/* Only the exit blocks the pointer. The entering tab must stay clickable: main.ts removes `is-entering` after the
+   animation, but nothing here may depend on that cleanup for the tab to work. */
+.tab-adult.is-leaving {
+  pointer-events: none;
+}
+
+.tab-adult.is-entering {
+  animation: tab-adult-in 250ms ease-out backwards;
+}
+
+.tab-adult.is-leaving {
+  animation: tab-adult-out 220ms ease-in forwards;
+}
+
+@keyframes tab-adult-in {
+  from {
+    opacity: 0;
+    transform: translateX(-8px) scale(0.9);
+    max-width: 0;
+    padding-inline: 0;
+    border-inline-width: 0;
+    margin-inline-start: calc(-1 * var(--tab-adult-gap, 0px));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    max-width: 8em;
+  }
+}
+
+@keyframes tab-adult-out {
+  from {
+    opacity: 1;
+    transform: none;
+    max-width: 8em;
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-8px) scale(0.9);
+    max-width: 0;
+    padding-inline: 0;
+    border-inline-width: 0;
+    margin-inline-start: calc(-1 * var(--tab-adult-gap, 0px));
+  }
+}
+
+/* Near-instant rather than `none`, so the tab still ends up in its final state. */
+@media (prefers-reduced-motion: reduce) {
+  .tab-adult.is-entering,
+  .tab-adult.is-leaving {
+    animation-duration: 0.01ms;
+  }
+}

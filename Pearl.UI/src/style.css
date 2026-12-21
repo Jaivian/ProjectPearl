@@ -1849,6 +1849,59 @@ html body.embed-fullscreen #embed-iframe {
   }
 }
 
+/* Two-click episode cards (main.ts handleEpisodeCardClick): the first click selects a card and shows its sources, the
+   second click on the selected card plays it. `.active` is only the loaded episode (it also marks the default one);
+   `.selected` is the card the user clicked, so the "Click again to play" hint shows on that one alone. Kept after the
+   watched rules so a selected watched card keeps its green ring and gains the accent glow. */
+.episode-card.selected {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 22px var(--accent-glow);
+}
+
+.episode-card.episode-watched.selected {
+  border-color: #22c55e;
+  box-shadow: 0 0 0 0.5px #22c55e, 0 0 0 2px var(--accent), 0 0 22px var(--accent-glow);
+}
+
+.episode-card.selected::after {
+  content: '\25B6  Click again to play';
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #06121a;
+  background: var(--accent);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  pointer-events: none; /* the click goes to the card */
+}
+
+/* Brief flash on the streams panel after the first click, so it is clear where to pick a source. */
+.sources-panel.sources-attention {
+  animation: sources-attention 1.4s ease-out;
+}
+
+@keyframes sources-attention {
+  0% {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent), 0 0 20px var(--accent-glow);
+  }
+  100% {
+    border-color: var(--border);
+    box-shadow: 0 0 0 2px transparent, 0 0 0 transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sources-panel.sources-attention {
+    animation: none;
+    border-color: var(--accent);
+  }
+}
+
 /* Continue Watching: "Watched" / "All episodes" dividers inside the (season-filtered) episode grid. */
 .episode-group-head {
   grid-column: 1 / -1; /* span every column of the grid */
@@ -2213,3 +2266,449 @@ html body.embed-fullscreen #embed-iframe {
     display: none;
   }
 }
+
+/* Pearl Settings page. Imported from main.ts right after style.css, so it reuses that file's :root tokens
+   (--accent, --surface, --border, --text-muted, --shield-green ...). Markup comes from settingsView.ts. */
+
+.settings-page {
+  --settings-top: 84px; /* clears the fixed navbar; lower it if your layout already offsets the content */
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: var(--settings-top) 0 88px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  user-select: none;
+}
+
+/* ---- Header + stat tiles ---- */
+.settings-title {
+  font-size: 2.1rem;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+  background: linear-gradient(120deg, #ffffff 35%, var(--accent));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.settings-sub {
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 0.95rem;
+}
+
+.settings-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.stat-tile {
+  --tone: var(--accent);
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background:
+    radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--tone) 14%, transparent), transparent 60%),
+    var(--surface);
+  backdrop-filter: blur(14px);
+}
+
+.stat-value {
+  font-size: 1.6rem;
+  font-weight: 800;
+  line-height: 1.15;
+  color: var(--tone);
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-label {
+  margin-top: 2px;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+/* ---- Cards ---- */
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+.settings-card,
+.stat-tile {
+  --tone: var(--accent);
+  --tone-soft: rgba(56, 189, 248, 0.14);
+}
+
+.tone-green { --tone: var(--shield-green, #22c55e); --tone-soft: rgba(34, 197, 94, 0.16); }
+.tone-amber { --tone: #fbbf24; --tone-soft: rgba(251, 191, 36, 0.14); }
+.tone-violet { --tone: #a78bfa; --tone-soft: rgba(167, 139, 250, 0.16); }
+.tone-slate { --tone: #94a3b8; --tone-soft: rgba(148, 163, 184, 0.16); }
+
+.settings-card {
+  padding: 4px 20px 6px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  transition: border-color 0.2s ease;
+}
+
+.settings-card:hover,
+.settings-card:focus-within {
+  border-color: color-mix(in srgb, var(--tone) 40%, transparent);
+}
+
+.settings-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 0 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  color: var(--tone);
+  background: var(--tone-soft);
+}
+
+.settings-card-title {
+  font-size: 1.02rem;
+  font-weight: 700;
+}
+
+.settings-card-desc {
+  margin-top: 1px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+/* ---- Rows ---- */
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 15px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.settings-row:last-child {
+  border-bottom: 0;
+}
+
+.settings-row.stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.settings-row.is-toggle {
+  cursor: pointer;
+}
+
+.settings-text {
+  min-width: 0;
+}
+
+.settings-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.settings-hint {
+  margin-top: 3px;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.settings-control {
+  flex: none;
+}
+
+.settings-row.stack .settings-control {
+  width: 100%;
+}
+
+.settings-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #1c1204;
+  background: #fbbf24;
+}
+
+/* ---- Switch (a real checkbox underneath: same id, .checked and change event) ---- */
+.pearl-switch {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.pearl-switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.pearl-switch-track {
+  position: relative;
+  width: 46px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.14);
+  transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.pearl-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  transition: transform 0.22s cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+.pearl-switch input:checked + .pearl-switch-track {
+  background: var(--tone);
+  border-color: var(--tone);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--tone) 45%, transparent);
+}
+
+.pearl-switch input:checked + .pearl-switch-track .pearl-switch-thumb {
+  transform: translateX(20px);
+}
+
+.pearl-switch input:focus-visible + .pearl-switch-track {
+  outline: 2px solid var(--accent, #7dd3fc);
+  outline-offset: 3px;
+}
+
+.pearl-switch input:disabled {
+  cursor: progress;
+}
+
+.pearl-switch input:disabled + .pearl-switch-track {
+  opacity: 0.55;
+}
+
+/* ---- Segmented control (radio group) ---- */
+.seg {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.settings-row.stack .seg {
+  display: grid;
+  width: 100%;
+}
+
+.seg-opt {
+  position: relative;
+  display: block;
+}
+
+.seg-opt input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.seg-opt span {
+  display: block;
+  padding: 8px 14px;
+  border-radius: 9px;
+  text-align: center;
+  font-size: 0.84rem;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--text-muted);
+  transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.seg-opt:hover input:not(:checked) + span {
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.seg-opt input:checked + span {
+  color: #061018;
+  background: var(--tone);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--tone) 45%, transparent);
+}
+
+.seg-opt input:focus-visible + span {
+  outline: 2px solid var(--accent, #7dd3fc);
+  outline-offset: 2px;
+}
+
+/* ---- Select + buttons ---- */
+.settings-select {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+}
+
+.settings-btn {
+  min-height: 40px;
+  padding: 8px 16px;
+  white-space: nowrap;
+}
+
+.settings-btn.danger:hover:not(:disabled) {
+  background: rgba(244, 63, 94, 0.22);
+  border-color: rgba(244, 63, 94, 0.6);
+}
+
+.settings-btn.danger.armed {
+  color: #fff;
+  background: rgba(244, 63, 94, 0.4);
+  border-color: rgba(244, 63, 94, 0.8);
+  box-shadow: 0 0 16px rgba(244, 63, 94, 0.4);
+}
+
+.settings-btn:focus-visible {
+  outline: 2px solid var(--accent, #7dd3fc);
+  outline-offset: 2px;
+}
+
+/* ---- Status toast (#settings-status; main.ts adds .show for a few seconds) ---- */
+.settings-status {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  z-index: 60;
+  max-width: min(92vw, 520px);
+  padding: 10px 18px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  border-radius: 999px;
+  background: rgba(16, 19, 27, 0.92);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.6);
+  font-size: 0.88rem;
+  text-align: center;
+  opacity: 0;
+  transform: translate(-50%, 12px);
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.28s cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+.settings-status.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* ---- Small screens ---- */
+@media (max-width: 560px) {
+  .settings-page {
+    --settings-top: 76px;
+  }
+
+  .settings-title {
+    font-size: 1.7rem;
+  }
+
+  .settings-stats {
+    gap: 8px;
+  }
+
+  .stat-tile {
+    padding: 12px;
+  }
+
+  .stat-value {
+    font-size: 1.25rem;
+  }
+
+  .settings-card {
+    padding: 2px 16px 4px;
+  }
+
+  .settings-row:not(.is-toggle):not(.stack) {
+    flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pearl-switch-track,
+  .pearl-switch-thumb,
+  .seg-opt span,
+  .settings-status,
+  .settings-card {
+    transition: none;
+  }
+}
+
+/* Content-type tags on source links (Movies / TV Shows / Anime / Limited Anime / All) */
+.stream-item > div:first-child {
+  min-width: 0; /* lets the tag row wrap instead of pushing the Play badges out */
+}
+
+.source-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.source-tag {
+  --tag-rgb: 56, 189, 248;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  color: rgb(var(--tag-rgb));
+  background: rgba(var(--tag-rgb), 0.12);
+  border: 1px solid rgba(var(--tag-rgb), 0.35);
+  pointer-events: none; /* purely informational: never steals clicks, hover or focus from the row */
+  user-select: none;
+}
+
+.source-tag--movies { --tag-rgb: 56, 189, 248; }
+.source-tag--tv-shows { --tag-rgb: 129, 140, 248; }
+.source-tag--anime { --tag-rgb: 244, 114, 182; }
+.source-tag--all { --tag-rgb: 52, 211, 153; }
+/* Partial coverage: soft amber so it reads differently from the full-coverage tags */
+.source-tag--limited-anime { --tag-rgb: 251, 191, 36; }
