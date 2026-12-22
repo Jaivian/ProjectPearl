@@ -542,7 +542,7 @@ const ADULT_TMDB_PAGES = 15; // 20 results per page, of which only the adult-fla
  */
 export async function fetchAdultCatalog(): Promise<MediaItem[]> {
   if (!isAdultEnabled()) return [];
-  const cacheKey = 'cat:adult:18';
+  const cacheKey = 'cat:adult:18:v5';
   const cached = getCachedCards(cacheKey);
   if (cached) return cached;
 
@@ -553,6 +553,7 @@ export async function fetchAdultCatalog(): Promise<MediaItem[]> {
           media(type: ANIME, sort: [TRENDING_DESC, POPULARITY_DESC], isAdult: $isAdult) {
             id
             idMal
+            format
             title { english romaji }
             seasonYear
             averageScore
@@ -566,7 +567,7 @@ export async function fetchAdultCatalog(): Promise<MediaItem[]> {
     `;
     const tmdbKey = TMDB_API_KEY.trim();
 
-    const [animeSettled, movieSettled] = await Promise.all([
+    const [animeSettled, movieSettled, tvSettled, taggedTvSettled] = await Promise.all([
       Promise.allSettled(
         Array.from({ length: ADULT_ANILIST_PAGES }, (_, i) =>
           withDeadline(
@@ -586,7 +587,20 @@ export async function fetchAdultCatalog(): Promise<MediaItem[]> {
               )
             )
           : []
-      )
+      ),
+      Promise.allSettled(
+        tmdbKey
+          ? Array.from({ length: ADULT_TMDB_PAGES }, (_, i) =>
+              withDeadline(
+                nativeFetchJson(
+                  `${TMDB_BASE}/discover/tv?api_key=${tmdbKey}&include_adult=true&sort_by=popularity.desc&page=${i + 1}`
+                ),
+                CATALOG_TIMEOUT
+              )
+            )
+          : []
+      ),
+      fetchTaggedAdultShows(tmdbKey)
     ]);
 
     const items: MediaItem[] = [];
@@ -600,6 +614,7 @@ export async function fetchAdultCatalog(): Promise<MediaItem[]> {
         items.push({
           id: `anilist-${a.id}`,
           malId: a.idMal || undefined,
+          isTvAnime: a.format === 'TV',
           title: a.title?.english || a.title?.romaji || 'Untitled',
           category: 'anime',
           year: a.seasonYear || 2026,
@@ -634,10 +649,61 @@ export async function fetchAdultCatalog(): Promise<MediaItem[]> {
       }
     }
 
+    const seenShows = new Set<number>();
+    for (const res of [...tvSettled, ...taggedTvSettled]) {
+      if (res.status !== 'fulfilled') continue;
+      for (const t of res.value?.results || []) {
+        if (!t?.id || t.adult !== true || seenShows.has(t.id)) continue;
+        seenShows.add(t.id);
+        items.push({
+          id: `tmdb-tv-${t.id}`,
+          title: t.name,
+          category: 'tv',
+          year: t.first_air_date ? Number(t.first_air_date.slice(0, 4)) : 2026,
+          rating: t.vote_average ? t.vote_average.toFixed(1) : 'N/A',
+          backdrop: t.backdrop_path ? `${TMDB_IMG}/w1280${t.backdrop_path}` : '',
+          poster: t.poster_path ? `${TMDB_IMG}/w500${t.poster_path}` : '',
+          overview: t.overview || 'No description available.',
+          isAdult: true,
+          streams: []
+        });
+      }
+    }
+
     // Unlike the category lists there is no sample-catalog fallback: an empty result stays empty.
     setCachedCards(cacheKey, items);
     return items;
   });
+}
+
+/**
+ * Most adult shows are too far down TMDB's popularity list to turn up in the general discover pages, so they are also
+ * asked for by keyword. The keyword's id is looked up by name. Any failure just leaves these out.
+ */
+async function fetchTaggedAdultShows(tmdbKey: string): Promise<PromiseSettledResult<any>[]> {
+  if (!tmdbKey) return [];
+  try {
+    const found: any = await withDeadline(
+      nativeFetchJson(`${TMDB_BASE}/search/keyword?api_key=${tmdbKey}&query=hentai`),
+      CATALOG_TIMEOUT
+    );
+    const keyword = (found?.results || []).find((k: any) => String(k?.name).toLowerCase() === 'hentai');
+    if (!keyword) return [];
+    return await Promise.allSettled(
+      Array.from({ length: ADULT_TMDB_PAGES }, (_, i) =>
+        withDeadline(
+          nativeFetchJson(
+            `${TMDB_BASE}/discover/tv?api_key=${tmdbKey}&include_adult=true&with_keywords=${keyword.id}` +
+              `&sort_by=popularity.desc&page=${i + 1}`
+          ),
+          CATALOG_TIMEOUT
+        )
+      )
+    );
+  } catch (err) {
+    console.error('18+ tagged shows failed:', err);
+    return [];
+  }
 }
 
 export async function fetchImdbId(item: MediaItem): Promise<string | null> {
@@ -669,6 +735,7 @@ export async function searchAllCatalog(query: string): Promise<MediaItem[]> {
         media(type: ANIME, search: $search, isAdult: $isAdult) {
           id
           idMal
+          format
           title { english romaji }
           seasonYear
           averageScore
@@ -697,6 +764,7 @@ export async function searchAllCatalog(query: string): Promise<MediaItem[]> {
       results.push({
         id: `anilist-${a.id}`,
         malId: a.idMal || undefined,
+        isTvAnime: a.format === 'TV',
         title: a.title?.english || a.title?.romaji || 'Untitled',
         category: 'anime',
         year: a.seasonYear || 2026,
@@ -1103,6 +1171,7 @@ export async function fetchSeedRecommendations(item: MediaItem): Promise<MediaIt
               mediaRecommendation {
                 id
                 idMal
+                format
                 title { english romaji }
                 seasonYear
                 averageScore
@@ -1126,6 +1195,7 @@ export async function fetchSeedRecommendations(item: MediaItem): Promise<MediaIt
         .map((a: any) => ({
           id: `anilist-${a.id}`,
           malId: a.idMal || undefined,
+          isTvAnime: a.format === 'TV',
           title: a.title?.english || a.title?.romaji || '',
           category: 'anime' as MediaCategory,
           year: a.seasonYear || 2026,

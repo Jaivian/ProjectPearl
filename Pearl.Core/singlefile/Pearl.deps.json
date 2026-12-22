@@ -6,7 +6,7 @@
   "compilationOptions": {},
   "targets": {
     ".NETCoreApp,Version=v11.0": {
-      "Pearl/1.0.5": {
+      "Pearl/1.0.6": {
         "dependencies": {
           "LibVLCSharp.WPF": "3.10.2",
           "Microsoft.Web.WebView2": "1.0.4370.26",
@@ -170,7 +170,7 @@
     }
   },
   "libraries": {
-    "Pearl/1.0.5": {
+    "Pearl/1.0.6": {
       "type": "project",
       "serviceable": false,
       "sha512": ""

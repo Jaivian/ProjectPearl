@@ -12,6 +12,8 @@ export interface SettingsViewModel {
   keepUntaggedLinks: boolean;
   subtitleLanguage: string;
   recordWatchHistory: boolean;
+  stillWatchingPromptEnabled: boolean;
+  stillWatchingEpisodeLimit: number;
   subtitleLanguages: ReadonlyArray<{ id: string; label: string }>;
   adultEnabled: boolean;
   adShieldEnabled: boolean;
@@ -19,6 +21,7 @@ export interface SettingsViewModel {
   historyCount: number;
   favoritesCount: number;
   cachePresent: boolean;
+  autoUpdateOnStartup: boolean;
 }
 
 const ICONS: Record<string, string> = {
@@ -127,6 +130,26 @@ export function buildSettingsHtml(vm: SettingsViewModel): string {
         'Low-resource mode',
         'Stops background torrent prefetching, and races only the link you click when a torrent starts.',
         vm.lowResourceMode
+      ) +
+      toggleRow(
+        'settings-still-watching',
+        'Ask &quot;Are you still watching?&quot;',
+        'Off by default. When on, Pearl pauses and asks before starting another episode once several have started on their own in a row. Any click, key press, pause or episode you pick yourself starts the count over.',
+        vm.stillWatchingPromptEnabled
+      ) +
+      row(
+        'Episodes before asking',
+        'How many episodes may start on their own before the prompt appears. Only used when the option above is on.',
+        segmented(
+          'settings-still-watching-limit',
+          'Episodes before asking',
+          [
+            ['4', '4 episodes'],
+            ['5', '5 episodes']
+          ],
+          String(vm.stillWatchingEpisodeLimit)
+        ),
+        ' stack'
       )
   );
 
@@ -172,7 +195,7 @@ export function buildSettingsHtml(vm: SettingsViewModel): string {
     toggleRow(
       'settings-ad-shield',
       'Ad &amp; Tracker Shield',
-      'Blocks popups, ads and trackers inside web/embed players (VidLink, VidRift...). Native and torrent playback are never touched. VidSrc.sh is never filtered, because it stops playing when its traffic is intercepted.',
+      'Blocks popups, ads and trackers inside web/embed players (VidLink, VidRift...). Native and torrent playback are never touched. VidSrc.sh and AutoEmbed are never filtered, because they stop playing when their traffic is intercepted.',
       vm.adShieldEnabled
     )
   );
@@ -205,6 +228,11 @@ export function buildSettingsHtml(vm: SettingsViewModel): string {
         'Clear watch history',
         `<span id="settings-history-count">${plural(vm.historyCount, 'title')}</span> saved. Favorites are not affected. Clearing also removes any hidden 18+ titles.`,
         '<button type="button" id="settings-clear-history" class="hud-btn settings-btn danger">Clear watch history</button>'
+      ) +
+      row(
+        'Clear favorites',
+        'Removes every saved favorite, including hidden 18+ titles. Watch history is not affected.',
+        '<button type="button" id="settings-clear-favorites" class="hud-btn settings-btn danger">Clear favorites</button>'
       )
   );
 
@@ -213,7 +241,13 @@ export function buildSettingsHtml(vm: SettingsViewModel): string {
     'slate',
     'Data',
     'Cache and defaults.',
-    row(
+    toggleRow(
+      'settings-auto-update',
+      'Auto-update on startup',
+      'When a newer version is found at startup, download and install it without asking. Pearl restarts to install it.',
+      vm.autoUpdateOnStartup
+    ) +
+      row(
       'Catalog cache',
       `${vm.cachePresent ? 'A saved catalog is stored.' : 'No saved catalog.'} Clearing reloads it. Watch history and favorites are not affected.`,
       '<button type="button" id="settings-clear-cache" class="hud-btn settings-btn">Clear cache &amp; reload</button>'
@@ -222,6 +256,11 @@ export function buildSettingsHtml(vm: SettingsViewModel): string {
         'Reset settings',
         'Restore every setting on this page to its default.',
         '<button type="button" id="settings-reset" class="hud-btn settings-btn">Reset to defaults</button>'
+      ) +
+      row(
+        'Erase all data',
+        'Removes history, favorites, settings, saved sources, debrid key and player cookies, then reloads Pearl. This cannot be undone.',
+        '<button type="button" id="settings-erase-all" class="hud-btn settings-btn danger">Erase all data</button>'
       )
   );
 

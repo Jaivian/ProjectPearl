@@ -212,7 +212,59 @@ function isLegacyVidsrcSource(s: any): boolean {
   );
 }
 
+// Vidrift's docs: a sandboxed iframe cannot play, and its player checks for one. A Vidrift entry saved by an older Pearl
+// (or edited by hand) can still carry a sandbox value, and localStorage is per origin: the packaged app is served from
+// https://pearl.local and a dev run from 127.0.0.1:5173, so the .exe can hold a saved entry a dev run never had. Such a
+// value is cleared on read (and saved as `sandbox: false`), so it can never reach the iframe.
+const VIDRIFT_URL_RE = /^https?:\/\/(?:[\w-]+\.)*vidrift\.(?:net|in)(?:[:/?#]|$)/i;
+let vidriftSandboxCleared = false;
+
+/** True once, this app start, a saved Vidrift entry's sandbox had to be cleared (diagnostics only). */
+export function wasVidriftSandboxCleared(): boolean {
+  return vidriftSandboxCleared;
+}
+
+function isVidriftSource(s: any): boolean {
+  return (
+    !!s &&
+    [s.movieTemplate, s.tvTemplate].some((t) => typeof t === 'string' && VIDRIFT_URL_RE.test(t.trim()))
+  );
+}
+
+function clearVidriftSandbox(list: SourceTemplate[]): { list: SourceTemplate[]; changed: boolean } {
+  let changed = false;
+  const out = list.map((s) => {
+    if (!isVidriftSource(s) || typeof s.sandbox !== 'string' || s.sandbox.trim().length === 0) return s;
+    changed = true;
+    return { ...s, sandbox: false as const };
+  });
+  if (changed) vidriftSandboxCleared = true;
+  return { list: out, changed };
+}
+
 function migrateSavedSources(list: SourceTemplate[]): { list: SourceTemplate[]; changed: boolean } {
+  const cleared = clearVidriftSandbox(list);
+  const legacy = migrateLegacyVidsrc(cleared.list);
+  const auto = migrateOldAutoEmbed(legacy.list);
+  return { list: auto.list, changed: cleared.changed || legacy.changed || auto.changed };
+}
+
+// A saved copy of the old autoembed.cc entry would otherwise keep overriding the new default.
+const OLD_AUTOEMBED_RE = /^https?:\/\/(?:[\w-]+\.)*autoembed\.cc(?:[:/?#]|$)/i;
+
+function migrateOldAutoEmbed(list: SourceTemplate[]): { list: SourceTemplate[]; changed: boolean } {
+  const modern = DEFAULT_EMBED_SOURCES.find((d) => d.name === 'AutoEmbed')!;
+  let changed = false;
+  const out = list.map((s) => {
+    const isOld = [s?.movieTemplate, s?.tvTemplate].some((t) => typeof t === 'string' && OLD_AUTOEMBED_RE.test(t.trim()));
+    if (!isOld) return s;
+    changed = true;
+    return { ...s, movieTemplate: modern.movieTemplate, tvTemplate: modern.tvTemplate, sandbox: modern.sandbox };
+  });
+  return { list: out, changed };
+}
+
+function migrateLegacyVidsrc(list: SourceTemplate[]): { list: SourceTemplate[]; changed: boolean } {
   if (!list.some(isLegacyVidsrcSource)) return { list, changed: false };
 
   // Only legacy entries were saved: drop them, so DEFAULT_EMBED_SOURCES (which already has VidSrc) apply again.
@@ -252,7 +304,7 @@ export function getSavedSources(): SourceTemplate[] {
 
 export function saveSource(source: SourceTemplate) {
   const list = getSavedSources().filter((s) => s.name !== source.name);
-  list.push(source);
+  list.push(isVidriftSource(source) ? { ...source, sandbox: false } : source); // Vidrift is never sandboxed
   localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
 }
 
@@ -322,15 +374,18 @@ const DEFAULT_EMBED_SOURCES: EmbedSourceTemplate[] = [
   },
   {
     name: 'AutoEmbed',
-    movieTemplate: 'https://player.autoembed.cc/embed/movie/{id}',
-    tvTemplate: 'https://player.autoembed.cc/embed/tv/{id}/{s}/{e}',
-    sandbox: 'allow-scripts allow-same-origin allow-forms allow-presentation',
+    // Docs: https://autoembed.me/api/ (TMDB routes). main.ts adds ?resumeAt= when there is progress to resume.
+    movieTemplate: 'https://autoembed.me/movie/tmdb/{id}?autoplay=1&color=7dd3fc',
+    tvTemplate: 'https://autoembed.me/tv/tmdb/{id}-{s}-{e}?autoplay=1&color=7dd3fc',
+    sandbox: false,
+    tags: TAGS_LIMITED_ANIME,
   },
   {
     name: '2Embed',
     movieTemplate: 'https://www.2embed.cc/embed/{id}',
     tvTemplate: 'https://www.2embed.cc/embedtv/{id}&s={s}&e={e}',
     sandbox: 'allow-scripts allow-same-origin allow-forms allow-presentation',
+    tags: TAGS_LIMITED_ANIME,
   },
 ];
 
@@ -339,7 +394,9 @@ const DEFAULT_EMBED_SOURCES: EmbedSourceTemplate[] = [
 const PROVIDER_TAG_RULES: { re: RegExp; tags: string[] }[] = [
   { re: /vidrift/i, tags: TAGS_FULL_COVERAGE },
   { re: /vidlink/i, tags: TAGS_FULL_COVERAGE },
-  { re: /vidsrc/i, tags: TAGS_LIMITED_ANIME }
+  { re: /vidsrc/i, tags: TAGS_LIMITED_ANIME },
+  { re: /autoembed/i, tags: TAGS_LIMITED_ANIME },
+  { re: /2embed/i, tags: TAGS_LIMITED_ANIME }
 ];
 
 export function getSourceTags(label: string, url: string): string[] {

@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Web.WebView2.Core;
@@ -19,7 +20,13 @@ public class StreamSniffer : IDisposable
     {
         if (!_initialized)
         {
-            await _probe.EnsureCoreWebView2Async();
+            // Without an explicit folder WebView2 puts its profile next to Pearl.exe, inside {app}.
+            string profile = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Pearl",
+                "SnifferProfile");
+            var env = await CoreWebView2Environment.CreateAsync(userDataFolder: profile);
+            await _probe.EnsureCoreWebView2Async(env);
             _probe.CoreWebView2.IsMuted = true;
             _probe.CoreWebView2.NewWindowRequested += (_, e) => e.Handled = true; // Block all popups
             _probe.CoreWebView2.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);

@@ -21,6 +21,8 @@ export interface MediaItem {
     episodes?: string[]
     streams: StreamingSource[]
     malId?: number
+    /** Anime only: true when AniList's format is TV. */
+    isTvAnime?: boolean
     /** True for titles the source (TMDB `adult` / AniList `isAdult`) flags as 18+. Shown only when "Include 18+ Content" is on. */
     isAdult?: boolean
 }

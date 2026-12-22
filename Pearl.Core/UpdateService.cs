@@ -168,8 +168,23 @@ public static class UpdateService
 
         onProgress?.Invoke(0);
 
-        while ((read = await sourceStream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct)) > 0)
+        // The HttpClient timeout stops at the response headers, so a silent connection would otherwise hang forever.
+        var stallLimit = TimeSpan.FromSeconds(60);
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+        while (true)
         {
+            stall.CancelAfter(stallLimit); // restarts for every chunk
+            try
+            {
+                read = await sourceStream.ReadAsync(buffer.AsMemory(0, buffer.Length), stall.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException("The download stopped responding. Check your connection and try again.");
+            }
+            if (read <= 0) break;
+
             await fileStream.WriteAsync(buffer.AsMemory(0, read), ct);
             totalRead += read;
 

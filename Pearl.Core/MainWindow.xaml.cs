@@ -48,6 +48,7 @@ public partial class MainWindow : Window
     private bool _elementDrivenFullscreen; // fullscreen was started by a page element (iframe/video), not Pearl's own button
     private CoreWebView2? _fullscreenCore;       // the CoreWebView2 whose ContainsFullScreenElementChanged we are subscribed to
     private bool _lastContainsFullScreenElement; // last ContainsFullScreenElement value acted on (drops repeat events)
+    private bool _pendingFocusRestore;           // WebView focus is owed (Esc / exit happened while another app was in front)
     // Set PEARL_DEBUG_FULLSCREEN=1 to log every fullscreen transition (Debug output + the perf log).
     private static readonly bool DebugFullscreen = Environment.GetEnvironmentVariable("PEARL_DEBUG_FULLSCREEN") == "1";
 
@@ -62,6 +63,8 @@ public partial class MainWindow : Window
     private HttpListener? _vidlinkListener;
     private CancellationTokenSource? _vidlinkListenerCts;
     private Task? _vidlinkListenerTask;
+
+    private LocalStaticServer? _localServer; // serves the packaged web UI on 127.0.0.1
 
     private int _currentVolume = 100;
 
@@ -213,6 +216,61 @@ public partial class MainWindow : Window
         SetFullscreen(!_isFullscreen);
     }
 
+    // Explicit target, never a toggle. The web UI's isFullscreen can lag the real window, and a toggle based on a stale
+    // flag does the opposite of what was asked (an embed's F key entering fullscreen when it meant to leave).
+    // SetFullscreen(on) is idempotent and always answers with FULLSCREEN_STATE, so the UI resyncs either way.
+    private void RequestFullscreen(bool on)
+    {
+        _elementDrivenFullscreen = false; // an explicit request from Pearl's UI always wins
+        if (!on) ExitDomFullscreen();
+        SetFullscreen(on);
+    }
+
+    // Ends a page / iframe element fullscreen. Safe to call when nothing is fullscreen or the page is going away.
+    private void ExitDomFullscreen()
+    {
+        var core = WebUI.CoreWebView2;
+        if (core == null) return;
+        try
+        {
+            _ = core.ExecuteScriptAsync(
+                "try { if (document.fullscreenElement) { var p = document.exitFullscreen.call(document); " +
+                "if (p && p.catch) p.catch(function () {}); } } catch (e) {}");
+        }
+        catch
+        {
+            // WebView2 closing or not ready: nothing to exit.
+        }
+    }
+
+    // Escape / emergency exit: DOM fullscreen first, then the native window, then focus back to the web UI.
+    private void ForceExitFullscreen()
+    {
+        LogFullscreen("ForceExitFullscreen");
+        ExitDomFullscreen();
+        _elementDrivenFullscreen = false;
+        SetFullscreen(false);
+        RestoreWebViewFocus();
+    }
+
+    // F11 toggles fullscreen; Escape leaves it (window and element). Only reached while WPF itself holds the keyboard:
+    // keys typed into the WebView2's own child window (above all inside a cross-origin iframe) never come through
+    // here, so the page's own Escape handler and the embed's button / F key (fs=parent) cover that case.
+    private void MainWindow_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.F11)
+        {
+            if (!e.IsRepeat) ToggleFullscreen();
+            e.Handled = true;
+        }
+        else if (e.Key == System.Windows.Input.Key.Escape &&
+                 (_isFullscreen || WebUI.CoreWebView2?.ContainsFullScreenElement == true))
+        {
+            ForceExitFullscreen();
+            e.Handled = true;
+        }
+    }
+
     private void SetFullscreen(bool on)
     {
         LogFullscreen($"SetFullscreen({on})");
@@ -247,10 +305,7 @@ public partial class MainWindow : Window
                 _elementDrivenFullscreen = false;
 
                 // If a page element is still fullscreen (leaving via Pearl's own button), end it too.
-                if (WebUI.CoreWebView2?.ContainsFullScreenElement == true)
-                {
-                    _ = WebUI.CoreWebView2.ExecuteScriptAsync("document.fullscreenElement && document.exitFullscreen()");
-                }
+                if (WebUI.CoreWebView2?.ContainsFullScreenElement == true) ExitDomFullscreen();
 
                 Topmost = _prevTopmost;
                 WindowState = WindowState.Normal;
@@ -272,6 +327,9 @@ public partial class MainWindow : Window
                 RestoreWebViewFocus();
             }
         }
+
+        // Leaving (or already out): no element-driven fullscreen can still be "owed", even when this was a no-op.
+        if (!on) _elementDrivenFullscreen = false;
 
         PostFullscreenState();
     }
@@ -298,7 +356,13 @@ public partial class MainWindow : Window
         // Deferred: the window style / state changes above are still being applied when this is called.
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
         {
-            if (!IsLoaded || !IsActive) return; // another app has focus: it must keep it
+            if (!IsLoaded) return;
+            if (!IsActive)
+            {
+                _pendingFocusRestore = true; // another app has focus and keeps it; Activated hands it back to the WebView
+                return;
+            }
+            _pendingFocusRestore = false;
             WebUI.Focus();
             System.Windows.Input.Keyboard.Focus(WebUI);
             LogFullscreen("focus restored to WebUI");
@@ -365,6 +429,7 @@ public partial class MainWindow : Window
         }
         else if (_elementDrivenFullscreen)
         {
+            _elementDrivenFullscreen = false; // consumed here, whatever SetFullscreen does next
             SetFullscreen(false); // restores the window, focus and posts the state
         }
         else
@@ -412,6 +477,25 @@ public partial class MainWindow : Window
             var fi = new FileInfo(ShieldLogPath);
             if (fi.Exists && fi.Length > 256 * 1024) return;
             File.AppendAllText(ShieldLogPath, $"[{DateTime.Now:HH:mm:ss.fff}] {message}\n");
+        }
+        catch { }
+    }
+
+    // Packaged-build diagnostics for embeds (sandbox probes, popups, cut-off streams): %LocalAppData%\Pearl\embed-diag.log,
+    // same 256 KB cap as the shield log. Popups and one startup line are always logged (rare, small); the per-frame
+    // navigation trace needs PEARL_DEBUG_EMBED=1.
+    private static readonly string EmbedLogPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pearl", "embed-diag.log");
+    private static readonly bool DebugEmbed = Environment.GetEnvironmentVariable("PEARL_DEBUG_EMBED") == "1";
+
+    internal static void LogEmbed(string message)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(EmbedLogPath)!);
+            var fi = new FileInfo(EmbedLogPath);
+            if (fi.Exists && fi.Length > 256 * 1024) return;
+            File.AppendAllText(EmbedLogPath, $"[{DateTime.Now:HH:mm:ss.fff}] {message}\n");
         }
         catch { }
     }
@@ -497,6 +581,15 @@ public partial class MainWindow : Window
         // embed players are loaded in the iframe itself and never need a second window.
         args.Handled = true;
 
+        // Temporary: spot window.open probes (VidRift), with AdShield on or off.
+        LogCrash("NewWindowRequested", detail: $"uri={args.Uri} userInitiated={args.IsUserInitiated}");
+
+        // Note for sandbox / popup probes: with Handled = true the opener's window.open() gets no window back. That is the
+        // same in a dev run and in the .exe, so a probe result that differs between the two points at the page origin
+        // or saved state instead (see the startup line in this log), but every request is recorded here to prove it.
+        LogEmbed($"NewWindowRequested uri={args.Uri} userInitiated={args.IsUserInitiated} name={args.Name} " +
+                 $"shieldActive={ShieldActive} embedHost={_adShieldEmbedHost ?? "(none)"}");
+
         string domain = Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri) ? uri.Host.ToLowerInvariant() : "";
 
         // Allowlisted sources (vidsrc.sh): the popup is still suppressed (exactly what happens with the shield off) but
@@ -539,6 +632,14 @@ public partial class MainWindow : Window
 
     private void WebUI_FrameNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
     {
+        if (DebugEmbed)
+        {
+            string referer = "";
+            try { if (e.RequestHeaders.Contains("Referer")) referer = e.RequestHeaders.GetHeader("Referer"); } catch { }
+            LogEmbed($"FrameNavigationStarting uri={e.Uri} referer={referer} userInitiated={e.IsUserInitiated} " +
+                     $"redirected={e.IsRedirected} shieldActive={ShieldActive}");
+        }
+
         try
         {
             // A frame heading to an allowlisted host (vidsrc.sh) makes it the active embed right now, so the bypass
@@ -557,6 +658,19 @@ public partial class MainWindow : Window
         }
         catch { }
 
+        // Known hijack targets are canceled whatever the shield setting or the active embed, vidsrc.sh included.
+        // Canceling leaves the frame on its current page instead of a "refused to connect" screen.
+        if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var target) &&
+            (target.Scheme == Uri.UriSchemeHttp || target.Scheme == Uri.UriSchemeHttps) &&
+            !IsAppUrl(e.Uri) &&
+            AdShield.IsFrameHijack(target))
+        {
+            e.Cancel = true;
+            LogCrash("FrameNavBlocked", detail: e.Uri);
+            if (ShieldActive) PostAdBlocked(e.Uri, target.Host.ToLowerInvariant(), "Popup");
+            return;
+        }
+
         if (!ShieldActive) return;
 
         try
@@ -568,6 +682,7 @@ public partial class MainWindow : Window
             // Off-host redirect inside an embed iframe (store.steampowered.com, youtube.com, opera.com ...): cancel it so the
             // iframe keeps its current page instead of landing on a "refused to connect" error page.
             e.Cancel = true;
+            LogCrash("FrameNavBlocked", detail: e.Uri);
             LogShield($"blocked frame navigation: {e.Uri} | embed={_adShieldEmbedHost ?? "(none)"}");
             PostAdBlocked(e.Uri, uri.Host.ToLowerInvariant(), "Popup");
         }
@@ -726,12 +841,17 @@ public partial class MainWindow : Window
         );
         Loaded += MainWindow_Loaded;
         Closed += MainWindow_Closed;
+        PreviewKeyDown += MainWindow_PreviewKeyDown;
         WebUI.CoreWebView2InitializationCompleted -= WebUI_CoreWebView2InitializationCompleted;
         WebUI.CoreWebView2InitializationCompleted += WebUI_CoreWebView2InitializationCompleted;
 
         // While fullscreen, stay above the taskbar only while Pearl is the active window, so Alt+Tab, other apps and
         // message boxes still show on top of it.
-        Activated += (_, _) => { if (_isFullscreen) Topmost = true; };
+        Activated += (_, _) =>
+        {
+            if (_isFullscreen) Topmost = true;
+            if (_pendingFocusRestore) RestoreWebViewFocus(); // focus was owed while another app had the foreground
+        };
         Deactivated += (_, _) => { if (_isFullscreen) Topmost = false; };
     }
 
@@ -757,13 +877,6 @@ public partial class MainWindow : Window
         await WebUI.EnsureCoreWebView2Async(env);
         TorrentEngine.LogPerf($"[PERF] WebView2 ready at {bootSw.ElapsedMilliseconds}ms");
 
-        WebUI.CoreWebView2.IsDocumentPlayingAudioChanged += (_, _) =>
-        WebUI.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new
-        {
-            type = "AUDIO_STATE",
-            playing = WebUI.CoreWebView2.IsDocumentPlayingAudio
-        }));
-
         WebUI.CoreWebView2.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.None;
 
         WebUI.CoreWebView2.NewWindowRequested += WebUI_NewWindowRequested;
@@ -772,7 +885,7 @@ public partial class MainWindow : Window
         WebUI.CoreWebView2.FrameNavigationCompleted += WebUI_FrameNavigationCompleted;
         WebUI.CoreWebView2.NavigationStarting += (_, args) =>
         {
-            if (!args.Uri.StartsWith("http://127.0.0.1:5173") && !args.Uri.StartsWith("https://pearl.local"))
+            if (!IsAppUrl(args.Uri))
             {
                 args.Cancel = true;
             }
@@ -785,19 +898,33 @@ public partial class MainWindow : Window
 
         // Extract wwwroot off the UI thread so cold starts don't stall rendering
         string wwwrootPath = await Task.Run(EnsureWwwrootExtracted);
+        string startUrl;
         if (File.Exists(Path.Combine(wwwrootPath, "index.html")))
         {
-            WebUI.CoreWebView2.SetVirtualHostNameToFolderMapping(
-                "pearl.local",
-                wwwrootPath,
-                CoreWebView2HostResourceAccessKind.Allow
-            );
-            WebUI.Source = new Uri("https://pearl.local/index.html");
+            try
+            {
+                _localServer = new LocalStaticServer(wwwrootPath, note => LogCrash("LocalStaticServer", detail: note));
+                startUrl = _localServer.BaseUrl;
+            }
+            catch (Exception ex)
+            {
+                LogCrash("LocalStaticServer", ex, "loopback server failed to bind; falling back to https://pearl.local");
+                WebUI.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                    "pearl.local",
+                    wwwrootPath,
+                    CoreWebView2HostResourceAccessKind.Allow
+                );
+                startUrl = "https://pearl.local/index.html";
+            }
         }
         else
         {
-            WebUI.Source = new Uri("http://127.0.0.1:5173");
+            startUrl = "http://127.0.0.1:5173";
         }
+        WebUI.CoreWebView2.Navigate(startUrl);
+        LogEmbed($"host start: pageOrigin={new Uri(startUrl).GetLeftPart(UriPartial.Authority)} webView2={env.BrowserVersionString} " +
+                 $"profile={userDataFolder} trackingPrevention={WebUI.CoreWebView2.Profile.PreferredTrackingPreventionLevel} " +
+                 $"adShieldEnabled={_adShieldEnabled}");
 
         // Initialize LibVLC and TorrentEngine off the UI thread so startup doesn't freeze on slower disks/CPUs
         await Task.Run(() =>
@@ -985,6 +1112,11 @@ public partial class MainWindow : Window
 
             switch (action)
             {
+                case "ERASE_ALL_DATA":
+                    await WebUI.CoreWebView2.Profile.ClearBrowsingDataAsync();
+                    WebUI.CoreWebView2.Reload();
+                    break;
+
                 case "CHECK_UPDATE":
                     try
                     {
@@ -1023,18 +1155,27 @@ public partial class MainWindow : Window
                     var downloadUrl = root.TryGetProperty("downloadUrl", out var dlProp)
                         ? (dlProp.GetString() ?? "")
                         : "";
-                    await UpdateService.DownloadAndInstallAsync(downloadUrl, percent =>
+                    try
                     {
-                        var progressJson = JsonSerializer.Serialize(new
+                        await UpdateService.DownloadAndInstallAsync(downloadUrl, percent =>
                         {
-                            type = "UPDATE_PROGRESS",
-                            percent
+                            var progressJson = JsonSerializer.Serialize(new
+                            {
+                                type = "UPDATE_PROGRESS",
+                                percent
+                            });
+                            _ = Dispatcher.InvokeAsync(() =>
+                            {
+                                WebUI.CoreWebView2?.PostWebMessageAsJson(progressJson);
+                            });
                         });
-                        _ = Dispatcher.InvokeAsync(() =>
-                        {
-                            WebUI.CoreWebView2?.PostWebMessageAsJson(progressJson);
-                        });
-                    });
+                    }
+                    catch (Exception ex)
+                    {
+                        LogCrash("UpdateInstall", ex);
+                        var failedJson = JsonSerializer.Serialize(new { type = "UPDATE_ERROR", error = ex.Message });
+                        _ = Dispatcher.InvokeAsync(() => WebUI.CoreWebView2?.PostWebMessageAsJson(failedJson));
+                    }
                     break;
 
                 case "PLAY_STREAM":
@@ -1140,6 +1281,26 @@ public partial class MainWindow : Window
 
                 case "TOGGLE_FULLSCREEN":
                     ToggleFullscreen();
+                    break;
+
+                case "SET_FULLSCREEN":
+                    if (root.TryGetProperty("on", out var fullscreenOn) &&
+                        (fullscreenOn.ValueKind == JsonValueKind.True || fullscreenOn.ValueKind == JsonValueKind.False))
+                    {
+                        RequestFullscreen(fullscreenOn.GetBoolean());
+                    }
+                    break;
+
+                case "GET_FULLSCREEN_STATE":
+                    PostFullscreenState(); // the UI re-reads the real state after focus shifts / missed events
+                    break;
+
+                case "EMBED_DIAG":
+                    if (root.TryGetProperty("message", out var embedDiagMessage) &&
+                        embedDiagMessage.ValueKind == JsonValueKind.String)
+                    {
+                        LogEmbed("ui: " + embedDiagMessage.GetString());
+                    }
                     break;
 
                 case "SET_AD_SHIELD":
@@ -1414,10 +1575,21 @@ public partial class MainWindow : Window
         VideoPlayerView.Visibility = Visibility.Collapsed;
     }
 
+    // Top-level pages Pearl may navigate to: the dev server, the loopback server (whichever port it got), or the
+    // virtual-host fallback. Whole origins are compared, so a lookalike host or port prefix does not pass.
+    private bool IsAppUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+        string origin = uri.GetLeftPart(UriPartial.Authority);
+        return origin == "http://127.0.0.1:5173" || origin == "https://pearl.local" || origin == _localServer?.Origin;
+    }
+
     private async void MainWindow_Closed(object? sender, EventArgs e)
     {
         DetachFullscreenSync();
         BeginPlaybackGeneration(out _);
+        _localServer?.Dispose();
+        _localServer = null;
 
         try
         {
@@ -1472,7 +1644,21 @@ internal static class AdShield
 
     // Blocker bypass allowlist. Easy to extend: add another VidSrc helper/CDN domain here if one still gets blocked.
     // Matches the host itself or any subdomain (host == "vidsrc.sh" || host.EndsWith(".vidsrc.sh")).
-    private static readonly string[] BlockerAllowlistHosts = { "vidsrc.sh" };
+    private static readonly string[] BlockerAllowlistHosts = { "vidsrc.sh", "autoembed.me" };
+
+    // Sites embeds have no reason to frame. Subdomains match too. Add to this list as [FrameNavBlocked] testing
+    // turns up more; player and CDN hosts must stay off it.
+    private static readonly HashSet<string> HijackDomains = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "steampowered.com", "steamcommunity.com", "opera.com"
+    };
+
+    public static bool IsFrameHijack(Uri uri)
+    {
+        string host = uri.Host.ToLowerInvariant();
+        return MatchesDomainSet(host, HijackDomains) || MatchesDomainSet(host, AdDomains) ||
+               MatchesDomainSet(host, TrackerDomains);
+    }
 
     public static bool IsBlockerAllowlisted(string? host)
     {

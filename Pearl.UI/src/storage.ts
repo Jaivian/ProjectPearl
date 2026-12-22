@@ -34,7 +34,21 @@ function safeReadJson<T>(key: string, fallback: T): T {
   }
 }
 
+// Set by eraseAllLocalData so the 'pagehide' savers cannot write anything back before the page reloads.
+let erased = false;
+
+export function eraseAllLocalData(): void {
+  erased = true;
+  localStorage.clear();
+  sessionStorage.clear();
+}
+
+export function clearFavorites(): void {
+  localStorage.removeItem(FAVORITES_STORAGE_KEY);
+}
+
 function safeWriteJson<T>(key: string, value: T): void {
+  if (erased) return;
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
@@ -392,7 +406,7 @@ export function flushTotalBlockedCount(): void {
     window.clearTimeout(blockedTotalFlushTimer);
     blockedTotalFlushTimer = undefined;
   }
-  if (blockedTotalCache === null) return;
+  if (erased || blockedTotalCache === null) return;
   try {
     localStorage.setItem(AD_SHIELD_TOTAL_BLOCKED_KEY, String(blockedTotalCache));
   } catch {

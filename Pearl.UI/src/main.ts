@@ -20,21 +20,24 @@ import {
   fetchTvSeasons,
   type EpisodeInfo
 } from './api';
-import { loadHomeRecommendations, mediaKey, peekHomeRecommendations } from './recommendations';
+import { HOME_RECS_CACHE_KEY, loadHomeRecommendations, mediaKey, peekHomeRecommendations } from './recommendations';
 import { filterByAdultSetting, isAdultItem, rememberAdultItems } from './adultFilter';
 import {
   deleteSource,
   getEmbedStreams,
   getOutOfBoxStreams,
   getSavedSources,
+  wasVidriftSandboxCleared,
   getSourceTags,
   saveSource,
   TORRENT_SOURCE_TAGS
 } from './stream';
-import { creditsWindowStartSec, resolveCreditsKind, shouldAutoCompleteEpisode, type CreditsKind } from './Credits';
+import { creditsWindowStartSec, resolveCreditsKind, shouldAutoCompleteEpisode, type CreditsKind } from './credits';
 import {
   addToTotalBlockedCount,
+  clearFavorites,
   clearWatchHistory,
+  eraseAllLocalData,
   episodeProgressKey,
   formatWatchDuration,
   getFavorites,
@@ -186,8 +189,74 @@ function writeCatalogCache(data: Omit<CatalogCachePayload, 'savedAt'>): void {
 
 // 18+ tab: its own list and its own storage key. Adult-only results never share an entry with the normal catalog
 // cache above, so they cannot leak into the other tabs (or be read back as them), and removing the key wipes them.
-const ADULT_CATALOG_CACHE_KEY = 'pearl_adult_catalog_cache_v1';
+const ADULT_CATALOG_CACHE_KEY = 'pearl_adult_catalog_cache_v5';
 let adultCache: MediaItem[] = [];
+type TypeFilter = 'all' | 'movie' | 'tv' | 'anime';
+/** Type picked with the 18+ tab's filter buttons; kept until Pearl is closed. */
+let adultTypeFilter: TypeFilter = 'all';
+
+/** The 18+ grid with its type filter above it. Filtering is local: nothing is refetched. */
+function renderAdultView(items: MediaItem[], heading = '18+'): void {
+  // Matches the card's own "2026 • TV" label, which is item.category.
+  const shown = adultTypeFilter === 'all' ? items : items.filter((item) => item.category === adultTypeFilter);
+  renderSections(
+    [{ title: `${heading} (${shown.length})`, items: shown, progressive: true, emptyText: 'No titles of this type right now.' }],
+    true
+  );
+  addTypeFilter('adult-type', adultTypeFilter, (value) => {
+    adultTypeFilter = value;
+    renderAdultView(items, heading);
+  });
+}
+
+/** Type picked on the Discover view; separate from the 18+ one. */
+let discoverTypeFilter: TypeFilter = 'all';
+
+/** Discover (and its search results) with the same type filter. Rows with nothing of that type are left out. */
+function renderDiscoverView(sections: CatalogSection[]): void {
+  let shown =
+    discoverTypeFilter === 'all'
+      ? sections
+      : sections
+          .map((sec) => ({ ...sec, items: sec.items.filter((item) => item.category === discoverTypeFilter) }))
+          .filter((sec) => sec.items.length > 0);
+  if (shown.length === 0) {
+    shown = [{ title: sections[0]?.title ?? 'Discover', items: [], emptyText: 'No titles of this type right now.' }];
+  }
+  renderSections(shown, true);
+  addTypeFilter('discover-type', discoverTypeFilter, (value) => {
+    discoverTypeFilter = value;
+    renderDiscoverView(sections);
+  });
+}
+
+/** The All / Movie / TV / Anime chips, on the same line as the first heading. */
+function addTypeFilter(name: string, selected: TypeFilter, onPick: (value: TypeFilter) => void): void {
+  const title = carouselsContainer.querySelector('.carousel-title');
+  if (!title) return;
+
+  const bar = document.createElement('div');
+  bar.className = `type-filter ${name}`;
+  bar.setAttribute('role', 'radiogroup');
+  bar.setAttribute('aria-label', 'Filter titles by type');
+  bar.innerHTML = ([['all', 'All'], ['movie', 'Movie'], ['tv', 'TV'], ['anime', 'Anime']] as const)
+    .map(
+      ([value, text]) =>
+        `<label class="type-chip"><input type="radio" name="${name}" value="${value}"${
+          value === selected ? ' checked' : ''
+        } /><span>${text}</span></label>`
+    )
+    .join('');
+  bar.addEventListener('change', (e) => {
+    onPick((e.target as HTMLInputElement).value as TypeFilter);
+    carouselsContainer.querySelector<HTMLInputElement>('.type-filter input:checked')?.focus(); // keyboard users
+  });
+
+  const toolbar = document.createElement('div');
+  toolbar.className = 'type-toolbar';
+  title.before(toolbar);
+  toolbar.append(title, bar);
+}
 
 interface AdultCatalogCachePayload {
   savedAt: number;
@@ -261,6 +330,8 @@ const SETTINGS_KEY = 'pearl_settings_v1';
 type SourceMode = 'auto' | 'embed' | 'http' | 'torrent';
 
 interface PearlSettings {
+  /** Install a newer release found by the startup check without asking. */
+  autoUpdateOnStartup: boolean;
   /** Which kind of link is listed first in stream lists. 'auto' keeps the built-in order. Nothing is hidden. */
   sourceMode: SourceMode;
   /** Skips background torrent prefetching and races only the clicked magnet when a torrent starts. */
@@ -273,7 +344,14 @@ interface PearlSettings {
   subtitleLanguage: SubtitleLanguage;
   /** When false, new plays and progress are not written to watch history. */
   recordWatchHistory: boolean;
+  /** "Are you still watching?" guard. Off by default: autoplay then behaves exactly as before. */
+  stillWatchingPromptEnabled: boolean;
+  /** With the guard on: how many auto-played episodes in a row before Pearl asks instead of starting the next one. */
+  stillWatchingEpisodeLimit: StillWatchingLimit;
 }
+
+const STILL_WATCHING_LIMITS = [4, 5] as const;
+type StillWatchingLimit = (typeof STILL_WATCHING_LIMITS)[number];
 
 const SOURCE_MODES: readonly SourceMode[] = ['auto', 'embed', 'http', 'torrent'];
 const AUDIO_SUB_MODES: readonly EpisodeAudioSubMode[] = ['all', 'sub', 'dub'];
@@ -349,12 +427,15 @@ function subtitleTrackMatchesLanguage(trackName: string, language: SubtitleLangu
 
 // These defaults match Pearl's behaviour before the Settings tab existed.
 const DEFAULT_SETTINGS: PearlSettings = {
+  autoUpdateOnStartup: false,
   sourceMode: 'auto',
   lowResourceMode: false,
   defaultAudioSubMode: 'all',
   keepUntaggedLinks: true,
   subtitleLanguage: 'any',
-  recordWatchHistory: true
+  recordWatchHistory: true,
+  stillWatchingPromptEnabled: false,
+  stillWatchingEpisodeLimit: 5
 };
 
 // Unknown / corrupt / missing fields fall back to the default, so a bad stored value can never break startup.
@@ -364,6 +445,7 @@ function sanitizeSettings(raw: unknown): PearlSettings {
   return {
     sourceMode: SOURCE_MODES.find((m) => m === r.sourceMode) ?? DEFAULT_SETTINGS.sourceMode,
     lowResourceMode: bool(r.lowResourceMode, DEFAULT_SETTINGS.lowResourceMode),
+    autoUpdateOnStartup: bool(r.autoUpdateOnStartup, DEFAULT_SETTINGS.autoUpdateOnStartup),
     defaultAudioSubMode:
       AUDIO_SUB_MODES.find((m) => m === r.defaultAudioSubMode) ?? DEFAULT_SETTINGS.defaultAudioSubMode,
     keepUntaggedLinks: bool(r.keepUntaggedLinks, DEFAULT_SETTINGS.keepUntaggedLinks),
@@ -371,7 +453,10 @@ function sanitizeSettings(raw: unknown): PearlSettings {
       r.subtitleLanguage === 'any'
         ? 'any'
         : SUBTITLE_LANGUAGES.find((d) => d.id === r.subtitleLanguage)?.id ?? DEFAULT_SETTINGS.subtitleLanguage,
-    recordWatchHistory: bool(r.recordWatchHistory, DEFAULT_SETTINGS.recordWatchHistory)
+    recordWatchHistory: bool(r.recordWatchHistory, DEFAULT_SETTINGS.recordWatchHistory),
+    stillWatchingPromptEnabled: bool(r.stillWatchingPromptEnabled, DEFAULT_SETTINGS.stillWatchingPromptEnabled),
+    stillWatchingEpisodeLimit:
+      STILL_WATCHING_LIMITS.find((n) => n === Number(r.stillWatchingEpisodeLimit)) ?? DEFAULT_SETTINGS.stillWatchingEpisodeLimit
   };
 }
 
@@ -557,6 +642,7 @@ function renderSettingsView(): void {
     subtitleLanguages: SUBTITLE_LANGUAGES.map((d) => ({ id: d.id, label: d.label })),
     adultEnabled: isAdultEnabled(),
     adShieldEnabled: isAdShieldEnabled(),
+    autoUpdateOnStartup: pearlSettings.autoUpdateOnStartup,
     blockedTotal: getTotalBlockedCount(),
     historyCount: count(visibleHistoryCount),
     favoritesCount: count(visibleFavoritesCount),
@@ -574,6 +660,9 @@ function renderSettingsView(): void {
   document.getElementById('settings-low-resource')?.addEventListener('change', (e) =>
     applyPatch({ lowResourceMode: (e.target as HTMLInputElement).checked })
   );
+  document.getElementById('settings-auto-update')?.addEventListener('change', (e) =>
+    applyPatch({ autoUpdateOnStartup: (e.target as HTMLInputElement).checked })
+  );
   document.getElementById('settings-default-audio-sub')?.addEventListener('change', (e) =>
     applyPatch({ defaultAudioSubMode: (e.target as HTMLSelectElement).value as EpisodeAudioSubMode })
   );
@@ -585,6 +674,12 @@ function renderSettingsView(): void {
   );
   document.getElementById('settings-record-history')?.addEventListener('change', (e) =>
     applyPatch({ recordWatchHistory: (e.target as HTMLInputElement).checked })
+  );
+  document.getElementById('settings-still-watching')?.addEventListener('change', (e) =>
+    applyPatch({ stillWatchingPromptEnabled: (e.target as HTMLInputElement).checked })
+  );
+  document.getElementById('settings-still-watching-limit')?.addEventListener('change', (e) =>
+    applyPatch({ stillWatchingEpisodeLimit: Number((e.target as HTMLInputElement).value) as StillWatchingLimit })
   );
 
   document.getElementById('settings-ad-shield')?.addEventListener('change', (e) => {
@@ -650,6 +745,21 @@ function renderSettingsView(): void {
     });
   }
 
+  confirmTwice('settings-clear-favorites', () => {
+    clearFavorites();
+    localStorage.removeItem(HOME_RECS_CACHE_KEY); // built partly from favorites
+    renderSettingsView();
+    setSettingsStatus('Favorites cleared.');
+  });
+
+  confirmTwice('settings-erase-all', () => {
+    stopPlayback(); // saves progress now, so it is erased with the rest
+    eraseAllLocalData();
+    // The host also clears cookies and other sites' storage, then reloads.
+    if ((window as any).chrome?.webview) sendToHost({ action: 'ERASE_ALL_DATA' });
+    else window.location.reload();
+  });
+
   const clearCacheBtn = document.getElementById('settings-clear-cache') as HTMLButtonElement | null;
   clearCacheBtn?.addEventListener('click', async () => {
     clearCacheBtn.disabled = true;
@@ -682,6 +792,34 @@ function renderSettingsView(): void {
       );
     } else if (activeCategory === 'all' || activeCategory === 'home') {
       refreshCatalogView();
+    }
+  });
+}
+
+/** Same two-step confirm as "Clear watch history": the second click within 6s runs the action. */
+function confirmTwice(id: string, action: () => void): void {
+  const btn = document.getElementById(id) as HTMLButtonElement | null;
+  if (!btn) return;
+  const label = btn.textContent;
+  let timer: number | undefined;
+  const disarm = () => {
+    window.clearTimeout(timer);
+    btn.textContent = label;
+    btn.classList.remove('armed');
+  };
+  btn.addEventListener('click', () => {
+    if (!btn.classList.contains('armed')) {
+      btn.textContent = 'Click again to confirm';
+      btn.classList.add('armed');
+      timer = window.setTimeout(disarm, 6000);
+      return;
+    }
+    disarm();
+    try {
+      action();
+    } catch (err) {
+      console.error('Could not clear data:', err);
+      setSettingsStatus('Could not clear the data.');
     }
   });
 }
@@ -786,6 +924,53 @@ let updateState: UpdateStatusState = {
 };
 
 let isUpdatesModalOpen = false;
+/** True while the Updates view is shown as the startup popup: "Remind me later" replaces "Check for Updates". */
+let isStartupUpdatePrompt = false;
+/** True when the current updateState.error came from downloading or launching the installer, not from the check. */
+let installFailed = false;
+
+const UPDATE_SNOOZE_DAY_KEY = 'pearl_update_snooze_day_v1';
+// Version auto-update last tried. If it is still offered on the next start, ask instead of installing in a loop.
+const AUTO_UPDATE_TRIED_KEY = 'pearl_auto_update_tried_v1';
+let startupCheckReturned = false;
+let startupNoticesShown = false;
+let startupUpdateHandled = false;
+
+/** Local calendar day, YYYY-MM-DD. */
+function localDay(): string {
+  const d = new Date();
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+}
+
+/** Runs once, after both the startup check has answered and the VPN notice step is over. */
+function maybeHandleStartupUpdate(): void {
+  if (startupUpdateHandled || !startupCheckReturned || !startupNoticesShown || isHudWindow) return;
+  if (detailModal.open) {
+    detailModal.addEventListener('close', maybeHandleStartupUpdate, { once: true });
+    return;
+  }
+  startupUpdateHandled = true;
+  if (!updateState.available || !updateState.downloadUrl || isPlaying) return; // never interrupt playback
+
+  if (pearlSettings.autoUpdateOnStartup && localStorage.getItem(AUTO_UPDATE_TRIED_KEY) !== updateState.latestVersion) {
+    localStorage.setItem(AUTO_UPDATE_TRIED_KEY, updateState.latestVersion);
+    openUpdatesModal(); // shows download progress, so Pearl closing is not a surprise
+    startUpdateInstall();
+  } else if (localStorage.getItem(UPDATE_SNOOZE_DAY_KEY) !== localDay()) {
+    openUpdatesModal(true);
+  }
+}
+
+function startUpdateInstall(): void {
+  if (!updateState.downloadUrl || updateState.downloading) return;
+  updateState.downloading = true;
+  updateState.progress = 0;
+  updateState.error = null;
+  installFailed = false;
+  renderUpdatesModalContent();
+  sendToHost({ action: 'INSTALL_UPDATE', downloadUrl: updateState.downloadUrl });
+}
 
 function renderUpdateIndicator() {
   if (updateVersionBadge && updateState.currentVersion) {
@@ -806,7 +991,7 @@ function renderUpdatesModalContent() {
   if (updateState.checking) {
     statusMessage = 'Checking GitHub for a newer release...';
   } else if (updateState.error) {
-    statusMessage = `Update check failed: ${updateState.error}`;
+    statusMessage = `${installFailed ? 'Update failed' : 'Update check failed'}: ${updateState.error}`;
   } else if (updateState.downloading) {
     statusMessage = `Downloading installer... ${updateState.progress}%`;
   } else if (updateState.available) {
@@ -844,11 +1029,13 @@ function renderUpdatesModalContent() {
       }
 
       <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-        <button id="btn-run-update-check" class="hud-btn" ${
-          updateState.checking || updateState.downloading ? 'disabled' : ''
-        }>
-          ${updateState.checking ? 'Checking...' : 'Check for Updates'}
-        </button>
+        ${
+          isStartupUpdatePrompt
+            ? `<button id="btn-remind-later" class="hud-btn" ${updateState.downloading ? 'disabled' : ''}>Remind me later</button>`
+            : `<button id="btn-run-update-check" class="hud-btn" ${
+                updateState.checking || updateState.downloading ? 'disabled' : ''
+              }>${updateState.checking ? 'Checking...' : 'Check for Updates'}</button>`
+        }
         ${
           updateState.available && updateState.downloadUrl
             ? `<button id="btn-download-install-update" class="btn-primary" ${
@@ -874,18 +1061,17 @@ function renderUpdatesModalContent() {
     sendToHost({ action: 'CHECK_UPDATE' });
   });
 
-  document.getElementById('btn-download-install-update')?.addEventListener('click', () => {
-    if (!updateState.downloadUrl || updateState.downloading) return;
-    updateState.downloading = true;
-    updateState.progress = 0;
-    updateState.error = null;
-    renderUpdatesModalContent();
-    sendToHost({ action: 'INSTALL_UPDATE', downloadUrl: updateState.downloadUrl });
+  document.getElementById('btn-download-install-update')?.addEventListener('click', startUpdateInstall);
+
+  document.getElementById('btn-remind-later')?.addEventListener('click', () => {
+    localStorage.setItem(UPDATE_SNOOZE_DAY_KEY, localDay());
+    detailModal.close();
   });
 }
 
-function openUpdatesModal() {
+function openUpdatesModal(asStartupPrompt = false) {
   modalSession++;
+  isStartupUpdatePrompt = asStartupPrompt;
   isUpdatesModalOpen = true;
   renderUpdatesModalContent();
   detailModal.showModal();
@@ -893,9 +1079,13 @@ function openUpdatesModal() {
 
 detailModal.addEventListener('close', () => {
   isUpdatesModalOpen = false;
+  releaseEmbedFullscreen('modal-close', { leaveApp: false });
 });
 
-document.getElementById('btn-updates')?.addEventListener('click', openUpdatesModal);
+document.getElementById('btn-updates')?.addEventListener('click', () => {
+  if (!pearlSettings.autoUpdateOnStartup) startupUpdateHandled = true; // already looking at it
+  openUpdatesModal();
+});
 
 let activeDragTrack: HTMLElement | null = null;
 let dragStartX = 0;
@@ -1280,7 +1470,6 @@ function renderSections(
 // Home tab: Continue Watching -> Recommended For You -> New Picks (always in this order).
 // ---------------------------------------------------------------------------
 const HOME_ROW_LIMIT = 20;
-const NEW_PICKS_PER_CATEGORY = 8;
 
 /** Watch progress (0-100) of the episode (or movie) the user last played; 0 when unknown. */
 function historyProgressPct(entry: WatchHistoryEntry): number {
@@ -1485,17 +1674,13 @@ async function refreshCatalogView() {
     if (viewToken !== catalogViewToken) return;
     // The 18+ tab only ever lists adult-flagged titles, search results included.
     const results = activeCategory === 'adult' ? found.filter((item) => item.isAdult === true) : visibleItems(found);
-    renderSections(
-      [
-        {
-          title: `Search Results for "${searchQuery}" (${results.length})`,
-          items: results,
-          progressive: activeCategory === 'adult',
-          emptyText: 'No results found.'
-        }
-      ],
-      true
-    );
+    if (activeCategory === 'adult') {
+      renderAdultView(results, `Search Results for "${searchQuery}"`);
+      return;
+    }
+    const resultSection = { title: `Search Results for "${searchQuery}" (${results.length})`, items: results, emptyText: 'No results found.' };
+    if (activeCategory === 'all') renderDiscoverView([resultSection]);
+    else renderSections([resultSection], true);
     return;
   }
 
@@ -1518,15 +1703,12 @@ async function refreshCatalogView() {
       }
     }
   } else if (activeCategory === 'all') {
-    renderSections(
-      [
-        { title: 'Trending Movies', items: visibleItems(moviesCache) },
-        { title: 'Popular Anime (Live AniList)', items: visibleItems(animeCache) },
-        { title: 'Top TV Shows', items: visibleItems(tvCache) },
-        { title: 'Live & Replay Sports', items: sportsCache }
-      ],
-      true
-    );
+    renderDiscoverView([
+      { title: 'Trending Movies', items: visibleItems(moviesCache) },
+      { title: 'Popular Anime (Live AniList)', items: visibleItems(animeCache) },
+      { title: 'Top TV Shows', items: visibleItems(tvCache) },
+      { title: 'Live & Replay Sports', items: sportsCache }
+    ]);
   } else if (activeCategory === 'movie') {
     const shownMovies = visibleItems(moviesCache);
     if (shownMovies.length > 0) renderSections([{ title: `Movies (${shownMovies.length})`, items: shownMovies }], true);
@@ -1558,17 +1740,17 @@ async function refreshCatalogView() {
     const cachedAdult = readAdultCache();
     if (cachedAdult) {
       adultCache = cachedAdult;
-      renderSections([{ title: `18+ (${cachedAdult.length})`, items: cachedAdult, progressive: true }], true);
+      renderAdultView(cachedAdult);
     } else {
       if (adultCache.length > 0) {
-        renderSections([{ title: `18+ (${adultCache.length})`, items: adultCache, progressive: true }], true);
+        renderAdultView(adultCache);
       }
       else carouselsContainer.innerHTML = renderCatalogSkeletonGrid();
       const items = await loadAdultCatalog();
       if (viewToken !== catalogViewToken || activeCategory !== 'adult') return;
       if (items.length > 0) {
         adultCache = items;
-        renderSections([{ title: `18+ (${items.length})`, items, progressive: true }], true);
+        renderAdultView(items);
       } else if (adultCache.length === 0) {
         showEmptyMessage('No 18+ titles found right now.');
       }
@@ -1683,6 +1865,7 @@ function openDetailView(): void {
 
 function closeDetailView(): void {
   if (!detailViewOpen) return;
+  releaseEmbedFullscreen('detail-close', { leaveApp: false });
   detailViewOpen = false;
   modalSession++; // late async results for this page must not touch the next one
   currentDetailItem = null;
@@ -2623,6 +2806,23 @@ function isVidriftStream(stream: StreamingSource | null): boolean {
   return getVidriftOrigin(stream) !== null;
 }
 
+/**
+ * Pearl's own Vidrift entry already carries fs=parent. A Vidrift entry from the saved / default source list does not,
+ * so its fullscreen button and F key would fullscreen the iframe element itself (the path that can desync from the
+ * window) instead of asking Pearl. Every Vidrift stream is normalised here, so they all behave the same.
+ */
+function withVidriftFullscreenParam(stream: StreamingSource): StreamingSource {
+  if (!isVidriftStream(stream)) return stream;
+  try {
+    const url = new URL(stream.magnetOrURL);
+    if (url.searchParams.get('fs') === 'parent') return stream;
+    url.searchParams.set('fs', 'parent');
+    return { ...stream, magnetOrURL: url.toString() };
+  } catch {
+    return stream;
+  }
+}
+
 export type VidriftMediaRequest =
   | { kind: 'movie'; tmdbId: string | number }
   | { kind: 'tv'; tmdbId: string | number; season: number; episode: number }
@@ -2745,11 +2945,14 @@ async function getEmbedStreamsWithVidrift(
   const extras = [getVidriftSource(item, season, episode), vidsrc].filter(
     (src): src is StreamingSource => src !== null
   );
-  if (extras.length === 0) return orderEmbedsByPreference(streams);
+  if (extras.length === 0) return orderEmbedsByPreference(streams.map(withVidriftFullscreenParam));
   // A built-in source wins over a same-URL entry from the default/saved list: it carries the resume position,
   // ds_lang (VidSrc) and fs=parent (Vidrift), which the plain template entry lacks.
   const extraUrls = new Set(extras.map((e) => bare(e.magnetOrURL)));
-  return orderEmbedsByPreference([...extras, ...streams.filter((s) => !extraUrls.has(bare(s.magnetOrURL)))]);
+  return orderEmbedsByPreference([
+    ...extras,
+    ...streams.filter((s) => !extraUrls.has(bare(s.magnetOrURL))).map(withVidriftFullscreenParam)
+  ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -2924,12 +3127,14 @@ async function getVidsrcSource(item: MediaItem, season: number, episode: number)
 // Providers whose embed URL accepts a start time. Only list a provider whose docs name the parameter: an unknown
 // parameter is ignored at best, and can break the embed at worst. Everything not listed is left untouched.
 //   vidsrc:  https://vidsrc.sh/vidsrc/docs/  ->  startAt (seconds)
+//   autoembed: https://autoembed.me/api/     ->  resumeAt (seconds)
 //   vidlink: https://vidlink.pro             ->  startAt (seconds). The player's own saved progress wins over it, so it
 //            only decides where a first visit (or another device) starts.
 // Vidrift has no URL parameter: it takes a `vidrift:resume` message once the iframe has loaded (sendResumeToVidrift).
 const RESUME_PARAM_PROVIDERS: Record<string, { param: string; hosts: string[] }> = {
   vidsrc: { param: 'startAt', hosts: ['vidsrc.sh'] },
-  vidlink: { param: 'startAt', hosts: ['vidlink.pro'] }
+  vidlink: { param: 'startAt', hosts: ['vidlink.pro'] },
+  autoembed: { param: 'resumeAt', hosts: ['autoembed.me'] }
 };
 
 // Vidrift resume, sent once when the iframe that was just loaded fires `load` (docs: safe before the video is ready).
@@ -3324,12 +3529,13 @@ function stopNativeStreamForEmbed(): void {
 }
 
 function loadEmbedStream(stream: StreamingSource): void {
-  const sourceName = stream.label.split(' • ')[0]?.trim();
   embedIframe.removeAttribute('srcdoc');
+  // Switching source: an element fullscreen left by the previous embed must not carry over to this one.
+  releaseEmbedFullscreen('source-switch', { leaveApp: false });
 
   configureEmbedIframe(embedIframe, {
-    // Vidrift is always loaded without sandbox; other sources keep their saved setting.
-    sandbox: sourceName === VIDRIFT_SOURCE_NAME ? false : resolveEmbedSandboxForStream(stream),
+    // Vidrift / VidSrc.sh are never sandboxed; other sources keep their saved setting.
+    sandbox: resolveEmbedSandboxForStream(stream),
     isEmbedUrl: true,
   });
 
@@ -3603,7 +3809,7 @@ btnReturnEpisodes?.addEventListener('click', () => {
   openDetailModal(targetItem, { historyMode: shouldUseHistoryMode });
 });
 
-async function navigateToEpisode(targetSeason: number, targetEpisode: number) {
+async function navigateToEpisode(targetSeason: number, targetEpisode: number, autoplayed = false) {
   const base = currentBaseItem ?? currentPlayItem;
   if (!base || !currentPlayStream) return;
 
@@ -3630,7 +3836,8 @@ async function navigateToEpisode(targetSeason: number, targetEpisode: number) {
   startPlayback(nextDisplayItem, nextStream, [], targetSeason, targetEpisode, {
     baseItem: base,
     seasonEpisodesMap,
-    availableSeasons
+    availableSeasons,
+    autoplayed
   });
 }
 
@@ -3933,8 +4140,12 @@ function startPlayback(
     baseItem?: MediaItem;
     seasonEpisodesMap?: Map<number, EpisodeInfo[]>;
     availableSeasons?: number[];
+    /** Started by Pearl's own auto-advance (no user input). Anything else starts the "still watching" count over. */
+    autoplayed?: boolean;
   }
 ) {
+  hideStillWatchingPrompt();
+  autoPlayedCount = context?.autoplayed ? autoPlayedCount + 1 : 0;
   currentPlayItem = item;
   currentBaseItem = context?.baseItem ?? currentBaseItem ?? item;
   rememberLastSource((currentBaseItem ?? item).id, { provider: sourceProviderName(stream), kind: classifyStreamKind(stream) });
@@ -4099,20 +4310,18 @@ function startPlayback(
 }
 
 function stopPlayback(options?: { keepItemContext?: boolean }) {
+  hideStillWatchingPrompt();
   // Flush the last known position BEFORE teardown clears the item context.
   saveWatchProgress(true);
   hideResumeHint();
   pendingVidriftResume = null;
 
   // Closing a Vidrift player must not leave the app stuck in fullscreen: tell the iframe it is off (while it is
-  // still loaded) and ask the host / browser to leave fullscreen. Episode switches keep fullscreen.
-  if (!options?.keepItemContext && isVidriftStream(currentPlayStream)) {
-    sendFullscreenStateToVidrift(false);
-    if (isFullscreen) {
-      if ((window as any).chrome?.webview) toggleFullscreen();
-      else if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    }
-  }
+  // still loaded) and leave fullscreen with an explicit target. An episode switch keeps the window fullscreen, but an
+  // element fullscreen of the old embed is always ended, so a stuck embed never carries over to the next one.
+  releaseEmbedFullscreen(options?.keepItemContext ? 'episode-change' : 'stop', {
+    leaveApp: !options?.keepItemContext && isVidriftStream(currentPlayStream)
+  });
   lastKnownPlaybackSeconds = 0;
   documentPlayingAudio = false;
 
@@ -4526,15 +4735,16 @@ function handleVidriftFullscreenMessage(event: MessageEvent, msg: any): boolean 
   if ((window as any).chrome?.webview) {
     // Ignore repeats: the host answers asynchronously (FULLSCREEN_STATE), so isFullscreen lags a request.
     if (wantOn === fullscreenPendingTarget) return true;
-    if (wantOn === isFullscreen) {
-      sendFullscreenStateToVidrift(); // already there: just re-sync the iframe
-      return true;
-    }
+    // No "already there" shortcut: isFullscreen can lag or be stale, and the host answers a request for the state it
+    // is already in with a FULLSCREEN_STATE anyway, which re-syncs the iframe.
     fullscreenPendingTarget = wantOn;
     window.setTimeout(() => {
-      if (fullscreenPendingTarget === wantOn) fullscreenPendingTarget = null; // host never answered
+      if (fullscreenPendingTarget === wantOn) {
+        fullscreenPendingTarget = null; // host never answered: ask for the real state instead of trusting a flag
+        requestHostFullscreenState();
+      }
     }, 2000);
-    toggleFullscreen();
+    setFullscreen(wantOn);
   } else if (wantOn) {
     // Plain browser: must run inside this handler so the viewer's click still counts as the gesture.
     void document.documentElement.requestFullscreen?.().catch(() => {});
@@ -4558,6 +4768,20 @@ document.addEventListener('fullscreenchange', () => {
   lastDocumentFullscreen = active;
   syncEmbedFullscreenUi(isFullscreen || active);
   if (exited) releaseFullscreenFocus('document.fullscreenchange');
+  requestHostFullscreenState(); // the host may have deduped / missed its own event: take its real state, not a flag
+});
+
+// Focus shifts (alt-tab, a click into the embed, the window re-activating) are where a stale flag used to survive:
+// re-read the real state shortly after, once the window has settled.
+let fullscreenResyncTimer = 0;
+const scheduleFullscreenResync = (): void => {
+  if (!isDesktopHost()) return;
+  window.clearTimeout(fullscreenResyncTimer);
+  fullscreenResyncTimer = window.setTimeout(requestHostFullscreenState, 150);
+};
+window.addEventListener('focus', scheduleFullscreenResync);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) scheduleFullscreenResync();
 });
 
 // Season/episode an embed says it is playing. VidSrc sends data.player_info.{season,episode}; the other fields are a
@@ -4671,6 +4895,11 @@ function handleVidsrcPlayerEvent(event: MessageEvent, msg: any): boolean {
   // Short-open / restart ticks (<= 2s) are never saved, so they cannot overwrite real progress.
   if (!Number.isFinite(progress) || progress <= VIDSRC_MIN_PROGRESS_SECONDS) return true;
 
+  // A pause well before the end is the viewer, not the player finishing: it counts as someone being there.
+  if (status === 'paused' && durationSeconds && durationSeconds - progress > STILL_WATCHING_PAUSE_MARGIN_SEC) {
+    noteUserInteraction();
+  }
+
   embedReportedPosition = true; // real positions now arrive: the time-open fallback turns off
   // 'playing' also fires every ~5s as the periodic tick; pause / seek are saved immediately.
   handlePlayerProgressUpdate(progress, durationSeconds, status !== 'playing');
@@ -4703,6 +4932,103 @@ function handleVidsrcCompleted(progressSeconds: number, durationSeconds?: number
   advanceAfterVidsrcCompleted(target);
 }
 
+// --- "Are you still watching?" -------------------------------------------------------------------
+// Optional (Settings > Playback, off by default). Counts the episodes Pearl started by itself in a row; any sign of a
+// viewer resets it. When it reaches the limit, the episode that just finished stays saved as completed, but the next
+// one is neither started nor marked: playback is parked behind a prompt until the viewer answers.
+const STILL_WATCHING_PAUSE_MARGIN_SEC = 30; // a pause this far from the end is the viewer, not the episode finishing
+
+let autoPlayedCount = 0; // consecutive episodes started by auto-advance; startPlayback() counts / resets it
+let stillWatchingNext: { season: number; episode: number } | null = null;
+let stillWatchingOverlay: HTMLElement | null = null;
+
+function noteUserInteraction(): void {
+  autoPlayedCount = 0;
+}
+
+// Controls, taps, keys (a D-pad arrives as keys), and a click into the embed (it takes focus from this window, and
+// its own clicks never reach us). Picking an episode / source or seeking goes through startPlayback() or these.
+playerOverlay.addEventListener('pointerdown', noteUserInteraction, true);
+document.addEventListener(
+  'keydown',
+  () => {
+    if (document.body.classList.contains('playing-mode')) noteUserInteraction();
+  },
+  true
+);
+window.addEventListener('blur', () => {
+  if (document.body.classList.contains('playing-mode') && document.activeElement === embedIframe) noteUserInteraction();
+});
+
+function shouldAskStillWatching(): boolean {
+  return pearlSettings.stillWatchingPromptEnabled && autoPlayedCount >= pearlSettings.stillWatchingEpisodeLimit;
+}
+
+function ensureStillWatchingOverlay(): HTMLElement {
+  if (stillWatchingOverlay) return stillWatchingOverlay;
+  const overlay = document.createElement('div');
+  overlay.id = 'still-watching-overlay';
+  overlay.className = 'still-watching-overlay';
+  overlay.setAttribute('role', 'alertdialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-labelledby', 'still-watching-title');
+  overlay.hidden = true;
+  overlay.innerHTML = `
+    <div class="still-watching-card">
+      <h2 id="still-watching-title" class="still-watching-title">Are you still watching?</h2>
+      <p class="still-watching-sub"></p>
+      <div class="still-watching-actions">
+        <button type="button" class="hud-btn still-watching-continue">Continue Watching</button>
+        <button type="button" class="hud-btn still-watching-exit">Exit to Home</button>
+      </div>
+    </div>`;
+  // While the prompt is up, keys belong to it: they must not reach the player's shortcuts (space = play / pause...).
+  overlay.addEventListener('keydown', (e) => e.stopPropagation());
+  overlay.querySelector('.still-watching-continue')?.addEventListener('click', continueAfterStillWatching);
+  overlay.querySelector('.still-watching-exit')?.addEventListener('click', exitStillWatchingToHome);
+  document.body.appendChild(overlay);
+  stillWatchingOverlay = overlay;
+  return overlay;
+}
+
+function hideStillWatchingPrompt(): void {
+  stillWatchingNext = null;
+  if (stillWatchingOverlay) stillWatchingOverlay.hidden = true;
+}
+
+function showStillWatchingPrompt(next: { season: number; episode: number }): void {
+  // Park playback. The finished episode was already saved + marked watched; nothing about the next one is touched.
+  isPlaying = false;
+  btnPlayPause.textContent = '▶';
+  sendToHost({ action: 'PAUSE_STREAM' });
+
+  stillWatchingNext = next;
+  const overlay = ensureStillWatchingOverlay();
+  const sub = overlay.querySelector('.still-watching-sub');
+  if (sub) sub.textContent = `Paused after ${autoPlayedCount} episodes in a row.`;
+  overlay.hidden = false;
+  overlay.querySelector<HTMLButtonElement>('.still-watching-continue')?.focus();
+}
+
+function continueAfterStillWatching(): void {
+  const next = stillWatchingNext;
+  hideStillWatchingPrompt();
+  autoPlayedCount = 0; // the viewer answered
+  if (!next) return;
+  // Same hand-off as the automatic advance (no stopPlayback: see advanceAfterVidsrcCompleted), but not "autoplayed",
+  // so the count starts again from 0.
+  navigateToEpisode(next.season, next.episode).catch((err) => {
+    console.error('Continue after still-watching prompt failed:', err);
+  });
+}
+
+function exitStillWatchingToHome(): void {
+  hideStillWatchingPrompt();
+  autoPlayedCount = 0;
+  stopPlayback();
+  document.querySelector<HTMLElement>('#category-tabs .tab[data-category="home"]')?.click();
+}
+
 function advanceAfterVidsrcCompleted(base: MediaItem): void {
   if (base.category !== 'tv' || !isVidsrcStream(currentPlayStream)) return;
   const next = getAdjacentEpisode('next');
@@ -4712,9 +5038,14 @@ function advanceAfterVidsrcCompleted(base: MediaItem): void {
   if (vidsrcAdvanceKey === key) return;
   vidsrcAdvanceKey = key;
 
+  if (shouldAskStillWatching()) {
+    showStillWatchingPrompt(next);
+    return;
+  }
+
   // Deliberately no stopPlayback(): it ends the Green Shield session (wiping its log) while the next stream is still
   // being looked up. startPlayback() begins a fresh shield session once the new stream actually starts.
-  navigateToEpisode(next.season, next.episode).catch((err) => {
+  navigateToEpisode(next.season, next.episode, true).catch((err) => {
     vidsrcAdvanceKey = '';
     console.error('VidSrc auto-advance failed:', err);
   });
@@ -4791,7 +5122,16 @@ window.addEventListener('pagehide', () => saveWatchProgress(true));
     return;
   }
 
+  if (data.type === 'UPDATE_ERROR') {
+    installFailed = true;
+    updateState = { ...updateState, downloading: false, progress: 0, error: data.error || 'Unknown error' };
+    localStorage.removeItem(AUTO_UPDATE_TRIED_KEY); // nothing was installed, so auto-update may try again next start
+    renderUpdatesModalContent(); // "Download & Install" is enabled again for a retry
+    return;
+  }
+
   if (data.type === 'UPDATE_STATUS') {
+    installFailed = false;
     updateState = {
       ...updateState,
       checking: false,
@@ -4805,6 +5145,8 @@ window.addEventListener('pagehide', () => saveWatchProgress(true));
     };
     renderUpdateIndicator();
     renderUpdatesModalContent();
+    startupCheckReturned = true;
+    maybeHandleStartupUpdate();
     return;
   }
 
@@ -4915,8 +5257,10 @@ document.getElementById('btn-test-stream')?.addEventListener('click', () => {
 });
 
 function resolveEmbedSandboxForStream(stream: StreamingSource): string | false | undefined {
-  // Like Vidrift: a vidsrc.sh player is never sandboxed, whatever it is called or whatever a saved entry says.
-  if (isVidsrcStream(stream)) return false;
+  // Vidrift and vidsrc.sh are never sandboxed, whatever the entry is called (a saved "VidRift" entry is not "Vidrift")
+  // or whatever a saved entry says: Vidrift's docs say a sandboxed iframe cannot play and its player checks for one.
+  // Every call site goes through here, so loading, restarting and starting an episode can never disagree.
+  if (isVidriftStream(stream) || isVidsrcStream(stream)) return false;
   const sourceName = stream.label.split(' • ')[0]?.trim();
   if (!sourceName) return undefined;
   if (sourceName === VIDSRC_SOURCE_NAME) return false;
@@ -4956,6 +5300,29 @@ function configureEmbedIframe(
     iframe.removeAttribute('allow');
   }
 }
+
+// One line per app start in the host's embed-diag.log (%LocalAppData%\\Pearl), so a packaged build can be compared with
+// a dev run. localStorage is per origin: the .exe is served from https://pearl.local, a dev run from 127.0.0.1:5173, so
+// the two hold different saved sources. This reports the origin the embed sees as its parent and what is stored for
+// Vidrift (a saved entry with a sandbox is what makes its player report a sandboxed iframe).
+function reportEmbedEnvironment(): void {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem('pearl_sources') || '[]');
+    const saved = (Array.isArray(raw) ? raw : []) as Array<{ name?: string; movieTemplate?: string; tvTemplate?: string; sandbox?: unknown }>;
+    const vidrift = saved
+      .filter((s) => /vidrift/i.test(`${s.name} ${s.movieTemplate} ${s.tvTemplate}`))
+      .map((s) => `${s.name}:sandbox=${s.sandbox === undefined ? 'unset' : s.sandbox === false ? 'false' : 'SET'}`);
+    sendToHost({
+      action: 'EMBED_DIAG',
+      message:
+        `web origin=${location.origin} iframeReferrerPolicy=${embedIframe.referrerPolicy || '(default)'} ` +
+        `savedVidrift=[${vidrift.join(', ')}] sandboxClearedThisStart=${wasVidriftSandboxCleared()}`
+    });
+  } catch {
+    // Diagnostics only: never let them affect startup.
+  }
+}
+reportEmbedEnvironment();
 
 function openSourcesModal() {
   modalSession++;
@@ -5022,6 +5389,53 @@ let isFullscreen = false;
 
 function toggleFullscreen() {
   sendToHost({ action: 'TOGGLE_FULLSCREEN' });
+}
+
+const isDesktopHost = (): boolean => Boolean((window as any).chrome?.webview);
+
+function exitDocumentFullscreenSafely(): void {
+  try {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+  } catch {
+    // Nothing fullscreen, or the document is going away: nothing to exit.
+  }
+}
+
+/**
+ * Fullscreen with an explicit target. The host (or the browser) ends up in `on` whatever this page last believed,
+ * unlike toggleFullscreen(), which flips whatever state the host really has and so can do the opposite of what an
+ * embed asked for when this page's isFullscreen is stale.
+ */
+function setFullscreen(on: boolean): void {
+  if (isDesktopHost()) {
+    sendToHost({ action: 'SET_FULLSCREEN', on });
+  } else if (on) {
+    void document.documentElement.requestFullscreen?.().catch(() => {}); // runs inside the click's handler
+  } else {
+    exitDocumentFullscreenSafely();
+  }
+}
+
+/** Asks the host for the real window / element fullscreen state; it answers with FULLSCREEN_STATE. */
+function requestHostFullscreenState(): void {
+  if (isDesktopHost()) sendToHost({ action: 'GET_FULLSCREEN_STATE' });
+}
+
+/**
+ * Teardown that can never throw or leave an embed stuck fullscreen: Escape, closing a page or dialog, switching source
+ * and changing episode all end here. `leaveApp` also leaves the app window's fullscreen (Escape, closing a Vidrift
+ * player); without it only an element fullscreen of the embed itself is ended, so an episode / source change keeps the
+ * window fullscreen.
+ */
+function releaseEmbedFullscreen(reason: string, options: { leaveApp: boolean }): void {
+  try {
+    exitDocumentFullscreenSafely();
+    if (options.leaveApp && (isFullscreen || lastHostElementFullscreen)) setFullscreen(false);
+    sendFullscreenStateToVidrift(options.leaveApp ? false : isFullscreen);
+  } catch (err) {
+    console.warn('[Pearl] fullscreen release failed:', reason, err);
+  }
+  logFullscreen(`release:${reason}`, { leaveApp: options.leaveApp });
 }
 
 // --- Fullscreen diagnostics ---------------------------------------------------------------------------------------
@@ -5095,6 +5509,10 @@ function applyFullscreenState(
   fullscreenPendingTarget = null;
   if (typeof meta.elementFullscreen === 'boolean') lastHostElementFullscreen = meta.elementFullscreen;
 
+  // The host is the authority for the window: when it says "not fullscreen", an element fullscreen that is still
+  // lingering in the document is stuck and is ended here.
+  if (!on && isDesktopHost()) exitDocumentFullscreenSafely();
+
   document.body.classList.toggle('app-fullscreen', on);
   btnFullscreen.textContent = on ? '🗗' : '⛶';
   btnFullscreen.title = on ? 'Exit Fullscreen (Esc)' : 'Fullscreen (F)';
@@ -5110,12 +5528,14 @@ function applyFullscreenState(
 btnFullscreen?.addEventListener('click', toggleFullscreen);
 
 window.addEventListener('keydown', (e) => {
-  if (!isPlaying) return;
-  if (e.key.toLowerCase() === 'f') {
-    toggleFullscreen();
-  } else if (e.key === 'Escape' && isFullscreen) {
-    toggleFullscreen();
+  // Escape leaves fullscreen with an explicit exit (never a toggle, so a stale flag cannot turn it into "enter"), and
+  // works while paused too.
+  if (e.key === 'Escape' && (isFullscreen || lastHostElementFullscreen || document.fullscreenElement)) {
+    releaseEmbedFullscreen('escape', { leaveApp: true });
+    return;
   }
+  if (!isPlaying) return;
+  if (e.key.toLowerCase() === 'f') toggleFullscreen();
 });
 
 const btnMute = document.getElementById('btn-mute') as HTMLButtonElement | null;
@@ -5324,6 +5744,8 @@ async function init() {
   }
 
   showVpnNoticeIfNeeded();
+  startupNoticesShown = true;
+  maybeHandleStartupUpdate();
 }
 
 const isHudWindow = new URLSearchParams(window.location.search).get('hud') === '1';

@@ -1512,7 +1512,6 @@ C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Release\net
 C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Release\net11.0-windows\win-x64\hostfxr.dll
 C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Release\net11.0-windows\win-x64\hostpolicy.dll
 C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Release\net11.0-windows\win-x64\mscordaccore.dll
-C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Release\net11.0-windows\win-x64\mscordaccore_amd64_amd64_11.0.26.53018.dll
 C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Release\net11.0-windows\win-x64\mscordbi.dll
 C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Release\net11.0-windows\win-x64\msquic.dll
 C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Release\net11.0-windows\win-x64\D3DCompiler_47_cor3.dll
@@ -1701,3 +1700,4 @@ C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\obj\Release\net
 C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\obj\Release\net11.0-windows\win-x64\Pearl.pdb
 C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\obj\Release\net11.0-windows\win-x64\Pearl.Core.genruntimeconfig.cache
 C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\obj\Release\net11.0-windows\win-x64\ref\Pearl.dll
+C:\Users\jaivi\OneDrive\Documents\GitHub\ProjectPearl\Pearl.Core\bin\Release\net11.0-windows\win-x64\mscordaccore_amd64_amd64_11.0.126.57004.dll

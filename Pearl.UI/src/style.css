@@ -2712,3 +2712,133 @@ html body.embed-fullscreen #embed-iframe {
 .source-tag--all { --tag-rgb: 52, 211, 153; }
 /* Partial coverage: soft amber so it reads differently from the full-coverage tags */
 .source-tag--limited-anime { --tag-rgb: 251, 191, 36; }
+
+/* "Are you still watching?" (main.ts showStillWatchingPrompt). Built in JS, sits above the player. */
+.still-watching-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 7, 12, 0.82);
+  backdrop-filter: blur(6px);
+}
+
+.still-watching-overlay[hidden] {
+  display: none;
+}
+
+.still-watching-card {
+  width: min(420px, calc(100vw - 32px));
+  padding: 28px 28px 24px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface-hover);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--accent-glow);
+  text-align: center;
+  color: var(--text-main);
+}
+
+.still-watching-title {
+  margin: 0 0 6px;
+  font-size: 1.35rem;
+}
+
+.still-watching-sub {
+  margin: 0 0 20px;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.still-watching-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.still-watching-continue {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #06121a;
+  font-weight: 700;
+}
+
+.still-watching-continue:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+/* ---- Title row with compact type chips (18+ and Discover) ---- */
+.type-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+
+.type-toolbar .carousel-title {
+  margin: 0;
+}
+
+.type-filter {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid rgba(251, 113, 133, 0.22);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  backdrop-filter: blur(10px);
+}
+
+.type-chip {
+  position: relative;
+}
+
+.type-chip input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.type-chip span {
+  display: block;
+  padding: 4px 13px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+  transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.type-chip:hover input:not(:checked) + span {
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.type-chip input:checked + span {
+  color: #fff;
+  background: linear-gradient(135deg, #fb7185, #c026d3);
+  box-shadow: 0 2px 12px rgba(244, 63, 94, 0.35);
+}
+
+.type-chip input:focus-visible + span {
+  outline: 2px solid var(--accent, #7dd3fc);
+  outline-offset: 1px;
+}
+
+/* Discover uses the accent blue; 18+ keeps the rose. */
+.type-filter.discover-type {
+  border-color: rgba(125, 211, 252, 0.22);
+}
+
+.discover-type .type-chip input:checked + span {
+  color: #061018;
+  background: linear-gradient(135deg, #7dd3fc, #818cf8);
+  box-shadow: 0 2px 12px rgba(125, 211, 252, 0.35);
+}
