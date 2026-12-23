@@ -604,6 +604,20 @@ public partial class MainWindow : Window
         PostAdBlocked(args.Uri ?? "", domain, "Popup");
     }
 
+    // Temporary, to find where VidNest's fake "I'm not a robot" overlay comes from. One line per new host and type in
+    // embed-diag.log. Remove once the list is settled.
+    private readonly HashSet<string> _vidnestSeen = new();
+
+    private void LogVidnestRequest(Uri uri, CoreWebView2WebResourceContext context)
+    {
+        if (_adShieldEmbedHost != "vidnest.fun") return;
+        if (context is CoreWebView2WebResourceContext.Image or CoreWebView2WebResourceContext.Media or
+            CoreWebView2WebResourceContext.Font or CoreWebView2WebResourceContext.Stylesheet) return;
+        if (!_vidnestSeen.Add($"{context} {uri.Host}")) return;
+        string url = uri.AbsoluteUri;
+        LogEmbed($"vidnest request {context}: {(url.Length > 160 ? url[..160] : url)}");
+    }
+
     private void WebUI_WebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs args)
     {
         if (!ShieldActive) return;
@@ -613,7 +627,11 @@ public partial class MainWindow : Window
             if (!Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out var uri)) return;
 
             var category = AdShield.Classify(uri, args.ResourceContext, _adShieldEmbedHost, _adShieldEmbedDomain);
-            if (category == null) return;
+            if (category == null)
+            {
+                LogVidnestRequest(uri, args.ResourceContext);
+                return;
+            }
 
             bool isScript = args.ResourceContext == CoreWebView2WebResourceContext.Script ||
                             AdShield.LooksLikeScript(uri);
@@ -1656,7 +1674,7 @@ internal static class AdShield
     public static bool IsFrameHijack(Uri uri)
     {
         string host = uri.Host.ToLowerInvariant();
-        return MatchesDomainSet(host, HijackDomains) || MatchesDomainSet(host, AdDomains) ||
+        return MatchesDomainSet(host, HijackDomains) || IsAdHost(host) ||
                MatchesDomainSet(host, TrackerDomains);
     }
 
@@ -1679,6 +1697,8 @@ internal static class AdShield
     // Ad networks, popunder / push-ad scripts. A host matches when it equals an entry or is a subdomain of it.
     private static readonly HashSet<string> AdDomains = new(StringComparer.OrdinalIgnoreCase)
     {
+        // Seen as popups from VidNest
+        "accurseionizes.qpon", "rabbledtimbery.qpon", "coldlyfeints.click", "hai8g.com",
         "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com", "2mdn.net",
         "adnxs.com", "pubmatic.com", "rubiconproject.com", "openx.net", "adsrvr.org", "casalemedia.com",
         "smartadserver.com", "amazon-adsystem.com", "adform.net", "criteo.com", "criteo.net",
@@ -1733,7 +1753,7 @@ internal static class AdShield
 
         if (IsAllowedHost(host, activeEmbedHost, activeEmbedDomain)) return null;
 
-        if (MatchesDomainSet(host, AdDomains)) return "Ad";
+        if (IsAdHost(host)) return "Ad";
         if (MatchesDomainSet(host, TrackerDomains)) return "Tracker";
         return null;
     }
@@ -1799,6 +1819,10 @@ internal static class AdShield
     }
 
     // True when the host, or any parent domain of it (never the bare TLD), is in the set.
+    // The ad network behind VidNest's popups keeps making up new .qpon names.
+    private static bool IsAdHost(string host) =>
+        host.EndsWith(".qpon", StringComparison.Ordinal) || MatchesDomainSet(host, AdDomains);
+
     private static bool MatchesDomainSet(string host, HashSet<string> set)
     {
         int start = 0;

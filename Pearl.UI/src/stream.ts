@@ -195,6 +195,8 @@ export interface SourceTemplate {
   name: string;
   movieTemplate: string;
   tvTemplate: string;
+  /** For AniList anime, used instead of the TMDB route. Placeholders: {anilist}, {e}, {audio} (sub / dub). */
+  animeTemplate?: string;
   sandbox?: string | false;
   /** Content-type pills shown next to the source in the links list (e.g. 'Movies', 'Anime'). */
   tags?: string[];
@@ -335,6 +337,7 @@ export interface EmbedSourceTemplate {
   name: string;
   movieTemplate: string;
   tvTemplate: string;
+  animeTemplate?: string;
   sandbox?: string | false;
   /** Content-type pills shown next to the source in the links list. */
   tags?: string[];
@@ -361,6 +364,15 @@ const DEFAULT_EMBED_SOURCES: EmbedSourceTemplate[] = [
     movieTemplate: 'https://vidlink.pro/movie/{id}?primaryColor=7dd3fc&autoplay=true',
     tvTemplate: 'https://vidlink.pro/tv/{id}/{s}/{e}?primaryColor=7dd3fc&autoplay=true',
     sandbox: 'allow-scripts allow-same-origin allow-forms allow-presentation',
+    tags: TAGS_FULL_COVERAGE,
+  },
+  {
+    name: 'VidNest',
+    // Docs: https://vidnest.fun/ . main.ts adds ?startAt= when there is progress to resume.
+    movieTemplate: 'https://vidnest.fun/movie/{id}',
+    tvTemplate: 'https://vidnest.fun/tv/{id}/{s}/{e}',
+    animeTemplate: 'https://vidnest.fun/anime/{anilist}/{e}/{audio}',
+    sandbox: false, // the player refuses to run sandboxed ("Remove sandboxing")
     tags: TAGS_FULL_COVERAGE,
   },
   {
@@ -395,6 +407,7 @@ const PROVIDER_TAG_RULES: { re: RegExp; tags: string[] }[] = [
   { re: /vidrift/i, tags: TAGS_FULL_COVERAGE },
   { re: /vidlink/i, tags: TAGS_FULL_COVERAGE },
   { re: /vidsrc/i, tags: TAGS_LIMITED_ANIME },
+  { re: /vidnest/i, tags: TAGS_FULL_COVERAGE },
   { re: /autoembed/i, tags: TAGS_LIMITED_ANIME },
   { re: /2embed/i, tags: TAGS_LIMITED_ANIME }
 ];
@@ -513,7 +526,13 @@ export async function getEmbedStreams(
   if (item.category === 'sports' || isLiveTv(item)) return [];
 
   const saved = getSavedSources();
-  const sources = saved.length > 0 ? saved : DEFAULT_EMBED_SOURCES;
+  // A saved list replaces the defaults, so VidNest is added to it, or people with saved sources would never see it.
+  const sources: SourceTemplate[] =
+    saved.length === 0
+      ? DEFAULT_EMBED_SOURCES
+      : saved.some((s) => /vidnest/i.test(s.name))
+        ? saved
+        : [...saved, ...DEFAULT_EMBED_SOURCES.filter((d) => d.name === 'VidNest')];
 
  // 1. AniList Anime cards -> Resolve to TMDB ID and build standard TV/Movie embed URLs
   if (item.id.startsWith('anilist-')) {
@@ -529,15 +548,18 @@ export async function getEmbedStreams(
     ]);
 
     const extra = hanime ? [hanime] : [];
-    // A TMDB miss must not drop a hanime match, so this returns the hanime source alone.
-    if (!resolved) return extra;
+    // Sources with their own AniList route work without a TMDB match; the others need one.
+    const usable = resolved ? sources : sources.filter((src) => src.animeTemplate);
+    const audio = preferredAnimeAudio();
 
     const effectiveSeason = extractSeasonFromTitle(item.title || '', season);
 
-    const embeds: StreamingSource[] = sources.map((src, i): StreamingSource => {
-      const rawUrl = resolved.mediaType === 'movie' ? src.movieTemplate : src.tvTemplate;
+    const embeds: StreamingSource[] = usable.map((src, i): StreamingSource => {
+      const rawUrl = src.animeTemplate ?? (resolved!.mediaType === 'movie' ? src.movieTemplate : src.tvTemplate);
       const url = rawUrl
-        .replace('{id}', encodeURIComponent(String(resolved.tmdbId)))
+        .replace('{anilist}', encodeURIComponent(anilistId))
+        .replace('{audio}', audio)
+        .replace('{id}', encodeURIComponent(String(resolved?.tmdbId ?? '')))
         .replace('{s}', String(effectiveSeason))
         .replace('{e}', String(episode));
 
@@ -580,6 +602,15 @@ export async function getEmbedStreams(
 
 
 // ---------- helpers ----------
+/** The "Default Audio/Subs mode" setting, for routes that carry the choice in the URL. "All" means sub. */
+function preferredAnimeAudio(): 'sub' | 'dub' {
+  try {
+    return JSON.parse(localStorage.getItem('pearl_settings_v1') || '{}')?.defaultAudioSubMode === 'dub' ? 'dub' : 'sub';
+  } catch {
+    return 'sub';
+  }
+}
+
 function toQuality(raw: string): Quality {
   const q = raw.toLowerCase();
   if (q.includes('4k') || q.includes('2160')) return '4K HDR';

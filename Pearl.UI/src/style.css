@@ -2842,3 +2842,127 @@ html body.embed-fullscreen #embed-iframe {
   background: linear-gradient(135deg, #7dd3fc, #818cf8);
   box-shadow: 0 2px 12px rgba(125, 211, 252, 0.35);
 }
+
+/* ---- Playback top bar: compact floating glass capsule ---- */
+html body #player-overlay.player-overlay { padding-top: 16px; }
+html body #player-overlay.player-overlay::before {
+  content: ''; position: absolute; inset: 0 0 auto; height: 110px; pointer-events: none;
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0.45), transparent);
+  transition: opacity 0.25s ease;
+}
+html body #player-overlay.player-overlay .hud-top {
+  position: relative; align-self: center; width: fit-content; max-width: min(1100px, 100%);
+  gap: 10px; padding: 7px 10px; border-radius: 28px;
+  background: rgba(16, 18, 24, 0.64); border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(12px) saturate(140%);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+html body #player-overlay.player-overlay .hud-title-group { flex: 1 1 140px; min-width: 0; gap: 8px; }
+html body #player-overlay.player-overlay #hud-title { margin: 0; min-width: 0; max-width: 340px; font-size: 0.95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html body #player-overlay.player-overlay .stats-pill:empty { display: none; }
+html body #player-overlay.player-overlay .hud-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+html body #player-overlay.player-overlay .hud-top .hud-btn { padding: 6px 12px; font-size: 0.78rem; border-radius: 999px; }
+html body #player-overlay.player-overlay .hud-top .hud-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+body:not(.iframe-mode) #btn-hud-fullscreen, body.embed-fullscreen #btn-hud-fullscreen { display: none; }
+
+html body #player-overlay.hud-idle .hud-top { opacity: 0; transform: translateY(-10px); pointer-events: none !important; }
+html body #player-overlay.player-overlay.hud-idle::before { opacity: 0; }
+#hud-reveal { position: absolute; inset: 0 0 auto; height: 14px; pointer-events: none; }
+html body.iframe-mode #player-overlay.hud-idle #hud-reveal { pointer-events: auto; }
+
+html body #player-overlay.player-overlay.no-blur .hud-top { backdrop-filter: none; background: rgba(14, 16, 22, 0.92); }
+/* Larger, richer finish for the top capsule. */
+html body #player-overlay.player-overlay .hud-top {
+  max-width: min(1320px, 100%); gap: 16px; padding: 11px 16px; border-radius: 36px;
+  border-color: rgba(255, 255, 255, 0.16);
+  background-image: linear-gradient(135deg, rgba(125, 211, 252, 0.12), transparent 38%, transparent 66%, rgba(192, 132, 252, 0.14));
+  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(125, 211, 252, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+html body #player-overlay.player-overlay .hud-title-group { gap: 12px; padding-right: 16px; border-right: 1px solid rgba(255, 255, 255, 0.14); }
+html body #player-overlay.player-overlay #hud-title { max-width: 420px; font-size: 1.15rem; font-weight: 700; letter-spacing: 0.01em; text-shadow: 0 1px 8px rgba(0, 0, 0, 0.5); }
+html body #player-overlay.player-overlay .hud-actions { gap: 8px; }
+html body #player-overlay.player-overlay .hud-top .hud-btn {
+  min-height: 40px; padding: 9px 17px; font-size: 0.9rem; font-weight: 600; color: #fff;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0.05));
+  border: 1px solid rgba(255, 255, 255, 0.13); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+html body #player-overlay.player-overlay .hud-top .hud-btn:hover, html body #player-overlay.player-overlay .hud-top .hud-btn:focus-visible {
+  background: linear-gradient(180deg, rgba(125, 211, 252, 0.32), rgba(129, 140, 248, 0.2));
+  border-color: rgba(125, 211, 252, 0.6); box-shadow: 0 4px 16px rgba(125, 211, 252, 0.28); transform: translateY(-1px);
+}
+html body #player-overlay.player-overlay #btn-back { color: #061018; border-color: transparent; background: linear-gradient(135deg, #7dd3fc, #a5b4fc); }
+html body #player-overlay.player-overlay #btn-back:hover, html body #player-overlay.player-overlay #btn-back:focus-visible { background: linear-gradient(135deg, #bae6fd, #c7d2fe); }
+@media (max-width: 900px) {
+  html body #player-overlay.player-overlay .hud-title-group { border-right: 0; padding-right: 0; }
+}
+
+/* Line icons (masks, so they take each button's text colour) and one grouped tray for the actions. */
+html body #player-overlay.player-overlay #btn-back::before, html body #player-overlay.player-overlay #btn-return-episodes::before, html body #player-overlay.player-overlay #btn-embed-reload::before, html body #player-overlay.player-overlay #btn-embed-next-source::before, html body #player-overlay.player-overlay #btn-hud-fullscreen::before { content: ''; width: 17px; height: 17px; flex: none; background: currentColor; -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
+html body #player-overlay.player-overlay #btn-back { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M19 12H5M11 6l-6 6 6 6'/%3E%3C/svg%3E"); }
+html body #player-overlay.player-overlay #btn-return-episodes { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01'/%3E%3C/svg%3E"); }
+html body #player-overlay.player-overlay #btn-embed-reload { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7'/%3E%3C/svg%3E"); }
+html body #player-overlay.player-overlay #btn-embed-next-source { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 5l9 7-9 7zM19 5v14'/%3E%3C/svg%3E"); }
+html body #player-overlay.player-overlay #btn-hud-fullscreen { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5'/%3E%3C/svg%3E"); }
+html body #player-overlay.player-overlay .hud-top .hud-btn:not([style*="display: none"]):not([hidden]) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+html body #player-overlay.player-overlay #btn-hud-fullscreen { font-size: 0; min-width: 40px; padding-inline: 11px; }
+body:not(.iframe-mode) #player-overlay.player-overlay #btn-hud-fullscreen, body.embed-fullscreen #player-overlay.player-overlay #btn-hud-fullscreen { display: none !important; }
+html body #player-overlay.player-overlay .hud-actions { gap: 2px; padding: 4px; border-radius: 999px; background: rgba(0, 0, 0, 0.28); border: 1px solid rgba(255, 255, 255, 0.07); }
+html body #player-overlay.player-overlay .hud-actions > .hud-btn { background: transparent; border-color: transparent; box-shadow: none; }
+html body #player-overlay.player-overlay .hud-actions > .hud-btn:hover, html body #player-overlay.player-overlay .hud-actions > .hud-btn:focus-visible { background: rgba(255, 255, 255, 0.14); border-color: rgba(125, 211, 252, 0.55); }
+html body #player-overlay.player-overlay .hud-title-group { border-right: 0; padding-right: 4px; }
+html body #player-overlay.player-overlay .hud-title-group::before { content: ''; width: 3px; height: 26px; border-radius: 3px; flex: none; background: linear-gradient(180deg, #7dd3fc, #c084fc); box-shadow: 0 0 12px rgba(125, 211, 252, 0.6); }
+
+/* "Resume at" card. !important beats the element's inline style; display is left to main.ts. */
+html body #player-overlay.player-overlay #hud-resume {
+  position: absolute; top: calc(100% + 10px); left: 50%; transform: translateX(-50%); white-space: nowrap;
+  margin: 0 !important; gap: 14px !important; padding: 6px 6px 6px 18px !important;
+  font-size: 0.9rem !important; font-weight: 600; color: rgba(255, 255, 255, 0.88) !important;
+  background: rgba(16, 18, 24, 0.82) !important; border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+html body #player-overlay.player-overlay #hud-resume .hud-btn { min-height: 32px; padding: 5px 14px; font-size: 0.82rem; }
+
+@supports not (backdrop-filter: blur(1px)) {
+  html body #player-overlay.player-overlay .hud-top { background: rgba(14, 16, 22, 0.88); }
+}
+@media (prefers-reduced-transparency: reduce), (update: slow) {
+  html body #player-overlay.player-overlay .hud-top { backdrop-filter: none; background: rgba(14, 16, 22, 0.88); }
+}
+@media (min-width: 2400px) {
+  html body #player-overlay.player-overlay .hud-top { zoom: 1.35; }
+}
+html body #player-overlay.player-overlay.no-blur .hud-top { background: rgba(14, 16, 22, 0.92); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); }
+
+/* ---- Top navigation tabs: one quiet glass track, with a soft accent on the current tab ---- */
+#category-tabs {
+  gap: 2px; padding: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none;
+  border-radius: 999px; background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+#category-tabs::-webkit-scrollbar { display: none; }
+#category-tabs .tab {
+  position: relative; flex: none; padding: 7px 15px; border: 1px solid transparent; border-radius: 999px;
+  font-size: 0.88rem; font-weight: 500; letter-spacing: 0.01em; white-space: nowrap;
+  transition: color 0.18s ease, background-color 0.18s ease, border-color 0.18s ease;
+}
+#category-tabs .tab:hover { color: var(--text-main); background: rgba(255, 255, 255, 0.07); }
+#category-tabs .tab.active {
+  color: #fff; font-weight: 600;
+  background: linear-gradient(180deg, rgba(125, 211, 252, 0.2), rgba(129, 140, 248, 0.12));
+  border-color: rgba(125, 211, 252, 0.32);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 10px rgba(125, 211, 252, 0.14);
+}
+/* Small light bar under the current tab. */
+#category-tabs .tab.active::after {
+  content: ''; position: absolute; left: 50%; bottom: 2px; width: 16px; height: 2px; border-radius: 2px;
+  transform: translateX(-50%); background: linear-gradient(90deg, #7dd3fc, #c084fc);
+}
+#category-tabs .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* 18+ keeps its rose accent, like its type filter. */
+#category-tabs .tab[data-category='adult'].active {
+  background: linear-gradient(180deg, rgba(251, 113, 133, 0.22), rgba(192, 38, 211, 0.12));
+  border-color: rgba(251, 113, 133, 0.38); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 10px rgba(251, 113, 133, 0.16);
+}
+#category-tabs .tab[data-category='adult'].active::after { background: linear-gradient(90deg, #fb7185, #c026d3); }

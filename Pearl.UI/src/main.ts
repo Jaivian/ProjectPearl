@@ -36,6 +36,7 @@ import { creditsWindowStartSec, resolveCreditsKind, shouldAutoCompleteEpisode, t
 import {
   addToTotalBlockedCount,
   clearFavorites,
+  removeStartMarkHistory,
   clearWatchHistory,
   eraseAllLocalData,
   episodeProgressKey,
@@ -2738,7 +2739,6 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
 }
 
 const embedIframe = document.getElementById('embed-iframe') as HTMLIFrameElement;
-const btnPlayerMode = document.getElementById('btn-player-mode') as HTMLButtonElement;
 const hudBottom = document.querySelector('.hud-bottom') as HTMLElement;
 
 let playerMode: 'native' | 'iframe' = 'native';
@@ -2771,7 +2771,6 @@ let embedFallbackElapsedMs = 0; // time the embed has been open this session
 let embedFallbackLastTick = 0;
 let embedReportedPosition = false; // true once the embed sends real position events -> fallback turns off
 let documentPlayingAudio = false; // from the host: the web page (incl. iframes) is producing audio right now
-let hostReportsAudioState = false; // true once the host has sent any AUDIO_STATE; older hosts never do
 let seasonEpisodesMap = new Map<number, EpisodeInfo[]>();
 let availableSeasons: number[] = [];
 
@@ -2877,9 +2876,9 @@ function getVidriftSource(item: MediaItem, season: number, episode: number): Str
   };
 }
 
-// Most successful embeds first, in this order: Vidrift, VidLink, VidSrc. Everything else keeps its relative order
+// Most successful embeds first, in this order: Vidrift, VidLink, VidNest, VidSrc. Everything else keeps its relative order
 // after them. Matched on the label or host, so saved / default entries and mirrors are ranked too.
-const EMBED_PREFERENCE = [/vidrift/i, /vidlink/i, /vidsrc/i];
+const EMBED_PREFERENCE = [/vidrift/i, /vidlink/i, /vidnest/i, /vidsrc/i];
 
 function embedPreferenceRank(stream: StreamingSource): number {
   let host = '';
@@ -2905,7 +2904,7 @@ function sourceProviderName(stream: StreamingSource): string {
 
 /**
  * Which listed stream a card click / Play should launch. `streams` is the list as displayed (already ordered
- * Vidrift -> VidLink -> VidSrc, then the rest). The source last played wins when it is on the list; otherwise the best
+ * Vidrift -> VidLink -> VidNest -> VidSrc, then the rest). The source last played wins when it is on the list; otherwise the best
  * one, i.e. the top. Returns null when the right answer has not arrived yet: torrent links only come with the full
  * list, so a torrent preference (last played, or Settings) waits for it.
  */
@@ -3134,7 +3133,8 @@ async function getVidsrcSource(item: MediaItem, season: number, episode: number)
 const RESUME_PARAM_PROVIDERS: Record<string, { param: string; hosts: string[] }> = {
   vidsrc: { param: 'startAt', hosts: ['vidsrc.sh'] },
   vidlink: { param: 'startAt', hosts: ['vidlink.pro'] },
-  autoembed: { param: 'resumeAt', hosts: ['autoembed.me'] }
+  autoembed: { param: 'resumeAt', hosts: ['autoembed.me'] },
+  vidnest: { param: 'startAt', hosts: ['vidnest.fun'] }
 };
 
 // Vidrift resume, sent once when the iframe that was just loaded fires `load` (docs: safe before the video is ready).
@@ -3193,11 +3193,13 @@ resumeHintEl.style.cssText =
 const resumeHintText = document.createElement('span');
 const btnResumeRestart = document.createElement('button');
 btnResumeRestart.type = 'button';
-btnResumeRestart.className = btnPlayerMode?.className ?? '';
+btnResumeRestart.className = 'hud-btn';
 btnResumeRestart.textContent = 'Restart from 0:00';
 btnResumeRestart.title = 'Start this one over from the beginning';
 resumeHintEl.append(resumeHintText, btnResumeRestart);
-hudStats.insertAdjacentElement('afterend', resumeHintEl);
+resumeHintEl.id = 'hud-resume';
+// Its own card under the top bar (positioned by style.css); it fades with the bar.
+document.querySelector('.hud-top')!.appendChild(resumeHintEl);
 
 function hideResumeHint(): void {
   if (resumeHintTimer !== undefined) {
@@ -3248,7 +3250,7 @@ function ensureRecoveryButton(id: string, label: string, title: string): HTMLBut
   const btn = document.createElement('button');
   btn.id = id;
   btn.type = 'button';
-  btn.className = btnPlayerMode?.className ?? '';
+  btn.className = 'hud-btn';
   btn.textContent = label;
   btn.title = title;
   btn.style.display = 'none';
@@ -3266,9 +3268,12 @@ const btnEmbedNextSource = ensureRecoveryButton(
   'Switch to the next embed source for this title'
 );
 
-if (btnPlayerMode) {
-  if (!btnEmbedReload.isConnected) btnPlayerMode.insertAdjacentElement('afterend', btnEmbedReload);
-  if (!btnEmbedNextSource.isConnected) btnEmbedReload.insertAdjacentElement('afterend', btnEmbedNextSource);
+{
+  // Reload and Next Source sit between the episode-list button and the shield.
+  const actions = document.getElementById('hud-actions')!;
+  const shieldWrap = document.getElementById('shield-wrap');
+  if (!btnEmbedReload.isConnected) actions.insertBefore(btnEmbedReload, shieldWrap);
+  if (!btnEmbedNextSource.isConnected) actions.insertBefore(btnEmbedNextSource, shieldWrap);
 }
 
 function setEmbedRecoveryVisible(visible: boolean): void {
@@ -3571,7 +3576,7 @@ function reloadEmbed(): void {
     if (token !== embedActionToken || currentPlayStream !== stream) return;
     if (playerMode !== 'iframe' || !document.body.classList.contains('iframe-mode')) return;
     loadEmbedStream(stream);
-    hudStats.textContent = 'IFrame Mode (Chromium)';
+    hudStats.textContent = ''; // the pill hides itself when empty
   }, 50);
 }
 
@@ -4070,65 +4075,15 @@ function formatReleaseNotesHtml(rawNotes: string): string {
   return html.join('\n');
 }
 
-function updateModeButton(stream: StreamingSource) {
-  const isHttp = /^https?:\/\//i.test(stream.magnetOrURL);
-  btnPlayerMode.disabled = !isHttp;
-  btnPlayerMode.style.opacity = isHttp ? '1' : '0.45';
-  btnPlayerMode.textContent = playerMode === 'iframe' ? 'Mode: IFrame' : 'Mode: Native';
-  btnPlayerMode.title = isHttp
-    ? 'Switch between Native LibVLC and IFrame Mode'
-    : 'IFrame Mode is only available for HTTP embed links';
-}
 
-btnPlayerMode?.addEventListener('click', () => {
-  if (!currentPlayItem || !currentPlayStream) return;
-  if (!/^https?:\/\//i.test(currentPlayStream.magnetOrURL)) return;
 
-  playerMode = playerMode === 'native' ? 'iframe' : 'native';
-  startPlayback(
-    currentPlayItem,
-    currentPlayStream,
-    currentBackupMagnets,
-    currentPlaySeason,
-    currentPlayEpisode,
-    {
-      baseItem: currentBaseItem ?? currentPlayItem,
-      seasonEpisodesMap,
-      availableSeasons
-    }
-  );
-});
-
-// Watch history: a "started" mark is written whenever playback begins, for every stream type
-// (torrent, direct HTTP, embed iframe). Real progress still comes from handlePlayerProgressUpdate.
-// Must be > 1s: handlePlayerProgressUpdate and the history detail view both ignore <= 1s.
+// Opening a stream records nothing: history is written only once it is really playing. Saved values this small
+// (older versions wrote a 2s "started" mark) are not treated as progress.
 const HISTORY_START_MARK_SECONDS = 2;
-
-function recordPlaybackStartInHistory(target: MediaItem, season: number, episode: number): void {
-  if (!pearlSettings.recordWatchHistory) return;
-  try {
-    const epTitle = getSeasonEpisodesList(season).find((e) => e.episode === episode)?.title;
-    const existing = getWatchHistoryEntry(target.id)?.episodes?.[episodeProgressKey(season, episode)];
-    const existingSeconds = Number(existing?.secondsWatched ?? 0);
-
-    if (existing && existingSeconds > 0) {
-      // Re-record the saved value so the entry is bumped to "most recent" without lowering real progress.
-      recordWatchProgress(
-        target,
-        season,
-        episode,
-        existingSeconds,
-        existing.durationSeconds ?? undefined,
-        epTitle
-      );
-      return;
-    }
-
-    recordWatchProgress(target, season, episode, HISTORY_START_MARK_SECONDS, undefined, epTitle);
-  } catch (err) {
-    console.error('Could not record watch history at playback start:', err);
-  }
-}
+/** A position must be past this before it is saved at all. */
+const MIN_RECORD_SECONDS = 5;
+/** Embeds that report no position: how long audio must have played before the time counts. */
+const MIN_FALLBACK_PLAY_MS = 15000;
 
 function startPlayback(
   item: MediaItem,
@@ -4173,7 +4128,6 @@ function startPlayback(
     availableSeasons = context.availableSeasons;
   }
 
-  recordPlaybackStartInHistory(currentBaseItem ?? item, season, episode);
   {
     const saved = Number(
       getWatchHistoryEntry((currentBaseItem ?? item).id)?.episodes?.[episodeProgressKey(season, episode)]
@@ -4198,7 +4152,6 @@ function startPlayback(
   } else {
     playerMode = 'iframe';
   }
-  updateModeButton(stream);
   updateEmbedRecoveryControls();
 
   detailModal.close();
@@ -4215,7 +4168,7 @@ function startPlayback(
     clearEmbedLoadTimer();
     stopNativeStreamForEmbed();
     document.body.classList.add('iframe-mode');
-    hudStats.textContent = 'IFrame Mode (Chromium)';
+    hudStats.textContent = ''; // the pill hides itself when empty
 
     // Only real embed pages get the shield; a local hls.js player has no third parties to block.
     if (isEmbedPageStream(stream)) beginShieldSession();
@@ -4385,21 +4338,53 @@ function syncHudWithFullscreen(): void {
   }
 }
 
+const HUD_IDLE_MS = 2800;
+let hudIdleTimer: number | undefined;
+
+/** A menu is open, the pointer is on the bar, or the keyboard / D-pad focus is on one of the controls. */
+function hudInUse(): boolean {
+  return (
+    !document.getElementById('shield-popover')!.hidden ||
+    playerOverlay.querySelector('.hud-top:hover, :focus-visible') !== null
+  );
+}
+
+/** Embed playback: show the top bar, then slide it away once idle. */
+function wakeHud(): void {
+  playerOverlay.classList.remove('hud-idle');
+  playerOverlay.classList.toggle('no-blur', pearlSettings.lowResourceMode);
+  clearTimeout(hudIdleTimer);
+  hudIdleTimer = window.setTimeout(() => {
+    if (!document.body.classList.contains('iframe-mode')) return;
+    if (hudInUse()) wakeHud();
+    else playerOverlay.classList.add('hud-idle');
+  }, HUD_IDLE_MS);
+}
+
+// Keys and D-pad presses reveal the bar; so does a window resize (leaving fullscreen).
+window.addEventListener('keydown', () => { if (!playerOverlay.classList.contains('hidden')) showHudTemporarily(); }, true);
+window.addEventListener('resize', () => { if (!playerOverlay.classList.contains('hidden')) showHudTemporarily(); });
+// Mouse events inside the embed never reach Pearl, so a thin strip along the top edge brings the bar back.
+document.getElementById('hud-reveal')!.addEventListener('pointerdown', showHudTemporarily);
+
 function showHudTemporarily() {
   syncHudWithFullscreen();
   if (isHudSuppressedByFullscreen()) return;
   if (playerMode === 'iframe') {
     playerOverlay.classList.add('visible');
     document.body.style.cursor = 'default';
+    wakeHud();
     return;
   }
+  playerOverlay.classList.remove('hud-idle');
   if (!document.body.classList.contains('playing-mode')) return;
   playerOverlay.classList.add('visible');
   document.body.style.cursor = 'default';
   clearTimeout(hudTimeout);
 
   hudTimeout = window.setTimeout(() => {
-    if (isPlaying) {
+    if (hudInUse()) showHudTemporarily();
+    else if (isPlaying) {
       playerOverlay.classList.remove('visible');
       document.body.style.cursor = 'none';
     }
@@ -4490,7 +4475,7 @@ btnPlayPause.addEventListener('click', () => {
 function saveWatchProgress(force = false): void {
   const targetItem = currentBaseItem ?? currentPlayItem;
   const seconds = lastKnownPlaybackSeconds;
-  if (!targetItem || seconds <= 1) return;
+  if (!targetItem || seconds <= MIN_RECORD_SECONDS) return;
   if (!pearlSettings.recordWatchHistory) return;
 
   const now = Date.now();
@@ -4645,14 +4630,12 @@ function embedFallbackTick(): void {
   if (playerMode !== 'iframe' || !document.body.classList.contains('iframe-mode')) return;
   // Hidden tab or unfocused window: the wall clock keeps running but the viewer may have walked away, so pause.
   if (document.hidden || !document.hasFocus() || embedReportedPosition || !currentPlayItem) return;
-  // Inside the desktop app, only count while audio is really playing, but only if the host reports that. A host
-  // that never sends AUDIO_STATE would otherwise leave documentPlayingAudio false forever, nothing would be
-  // counted and history would stay at the 2s start mark. In a plain browser (no host), or with a host that
-  // doesn't report audio, count the time the embed is open instead.
-  const hasHost = Boolean((window as any).chrome?.webview);
-  if (hasHost && hostReportsAudioState && !documentPlayingAudio) return;
+  // Inside the desktop app only time with audio counts, so a dead stream sitting on an error screen adds nothing.
+  // A plain browser (dev) has no audio report and counts the time the embed is open.
+  if (Boolean((window as any).chrome?.webview) && !documentPlayingAudio) return;
 
   embedFallbackElapsedMs += delta;
+  if (embedFallbackElapsedMs < MIN_FALLBACK_PLAY_MS) return; // too short to tell a stream from a stray sound
   lastKnownPlaybackSeconds = embedFallbackBaseSeconds + embedFallbackElapsedMs / 1000;
   saveWatchProgress(false);
   // No duration from the embed: scale the elapsed-time position against the catalog runtime.
@@ -4854,8 +4837,6 @@ function syncInPlayerEpisode(event: MessageEvent, msg: any): boolean {
   timelineProgress.style.width = '0%';
   timeDisplay.textContent = '00:00 / 00:00';
 
-  // Same "started" mark as a normal episode start (2s mark, or a bump of existing progress without lowering it).
-  recordPlaybackStartInHistory(base, season, episode);
   updateEpisodeNavButtons();
   return false;
 }
@@ -5117,7 +5098,6 @@ window.addEventListener('pagehide', () => saveWatchProgress(true));
   }
 
   if (data.type === 'AUDIO_STATE') {
-    hostReportsAudioState = true;
     documentPlayingAudio = Boolean(data.playing);
     return;
   }
@@ -5264,6 +5244,8 @@ function resolveEmbedSandboxForStream(stream: StreamingSource): string | false |
   const sourceName = stream.label.split(' • ')[0]?.trim();
   if (!sourceName) return undefined;
   if (sourceName === VIDSRC_SOURCE_NAME) return false;
+  // VidNest refuses to play in a sandboxed iframe, whatever a saved entry says.
+  if (/^https:\/\/vidnest\.fun\//i.test(stream.magnetOrURL)) return false;
   const matched = getSavedSources().find((s: any) => s?.name === sourceName) as
     | { sandbox?: string | false }
     | undefined;
@@ -5385,6 +5367,8 @@ function openSourcesModal() {
 document.getElementById('btn-sources')?.addEventListener('click', openSourcesModal);
 
 const btnFullscreen = document.getElementById('btn-fullscreen')!;
+// The bottom bar is hidden for embeds, so the top bar has its own button that runs the same handler.
+document.getElementById('btn-hud-fullscreen')!.addEventListener('click', () => btnFullscreen.click());
 let isFullscreen = false;
 
 function toggleFullscreen() {
@@ -5754,4 +5738,5 @@ if (isHudWindow) {
   playerOverlay.classList.remove('hidden');
 }
 
+removeStartMarkHistory(); // before anything reads history
 init();

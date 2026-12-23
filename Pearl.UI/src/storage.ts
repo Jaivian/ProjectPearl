@@ -98,6 +98,46 @@ export function hasWatchedEpisodes(entry: WatchHistoryEntry | undefined): boolea
   return Object.values(entry.episodes).some((ep) => (ep?.secondsWatched ?? 0) > 0);
 }
 
+const START_MARK_CLEANUP_KEY = 'pearl_history_start_mark_cleanup_v1';
+
+/**
+ * Runs once. Older versions saved a 2s "started" mark as soon as a stream was opened, so streams that never played
+ * stayed in history. Removes those marks; anything with more progress, or marked completed, is kept.
+ */
+export function removeStartMarkHistory(): void {
+  if (localStorage.getItem(START_MARK_CLEANUP_KEY)) return;
+
+  const map = getWatchHistoryMap();
+  let changed = false;
+  for (const [id, entry] of Object.entries(map)) {
+    const all = Object.entries(entry?.episodes ?? {});
+    const kept = all.filter(([, ep]) => ep?.completed === true || (ep?.secondsWatched ?? 0) > 2);
+    if (kept.length === all.length) continue;
+    changed = true;
+
+    if (kept.length === 0) {
+      delete map[id];
+      continue;
+    }
+    // Point the entry back at the most recent episode that was really played.
+    const latest = kept.map(([, ep]) => ep).sort((x, y) => (y.updatedAt ?? 0) - (x.updatedAt ?? 0))[0];
+    map[id] = {
+      ...entry,
+      episodes: Object.fromEntries(kept),
+      lastSeason: latest.season,
+      lastEpisode: latest.episode,
+      lastWatchedAt: latest.updatedAt ?? entry.lastWatchedAt
+    };
+  }
+
+  if (changed) safeWriteJson(WATCH_HISTORY_STORAGE_KEY, map);
+  try {
+    localStorage.setItem(START_MARK_CLEANUP_KEY, '1');
+  } catch {
+    // Storage full: the cleanup simply runs again next start.
+  }
+}
+
 export function getWatchHistorySorted(): WatchHistoryEntry[] {
   const map = getWatchHistoryMap();
   return Object.values(map)

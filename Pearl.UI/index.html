@@ -73,15 +73,15 @@
 
     <!-- Transparent Auto-Hiding Video Player HUD -->
     <div id="player-overlay" class="player-overlay hidden">
+      <div id="hud-reveal" aria-hidden="true"></div>
       <div class="hud-top">
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <button id="btn-back" class="hud-btn">← Back to Browse</button>
-          <button id="btn-return-episodes" class="hud-btn" title="Return to episode list">
-            🏠 Return to episode list
-          </button>
-          <button id="btn-player-mode" class="hud-btn" title="Switch between Native LibVLC and IFrame Mode">
-            Mode: Native
-          </button>
+        <button id="btn-back" class="hud-btn" title="Back to Browse">Back</button>
+        <div class="hud-title-group">
+          <h2 id="hud-title">Title</h2>
+          <span id="hud-stream-stats" class="stats-pill">Connecting to peers...</span>
+        </div>
+        <div id="hud-actions" class="hud-actions">
+          <button id="btn-return-episodes" class="hud-btn" title="Return to episode list">Episodes</button>
           <!-- Ad & Tracker Shield: only visible during web/embed playback (toggled from main.ts) -->
           <div id="shield-wrap" class="shield-wrap" hidden>
             <button
@@ -135,10 +135,7 @@
               <p id="shield-empty" class="shield-empty">Nothing blocked yet. Ads, trackers and popups are stopped automatically.</p>
             </div>
           </div>
-        </div>
-        <div class="hud-title-group">
-          <h2 id="hud-title">Title</h2>
-          <span id="hud-stream-stats" class="stats-pill">Connecting to peers...</span>
+          <button id="btn-hud-fullscreen" class="hud-btn" title="Toggle Fullscreen (F)" aria-label="Toggle Fullscreen">⛶</button>
         </div>
       </div>
 
