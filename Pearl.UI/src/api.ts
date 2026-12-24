@@ -2,6 +2,7 @@ import { catalogData, type MediaCategory, type MediaItem } from './data';
 import { getMediaFusionBase } from './stream';
 import { setHanimeIndex, clearHanimeIndex, type HanimeEntry } from './hanime'
 import { ADULT_CONTENT_STORAGE_KEY } from './storage';
+import { learnAnime, learnContent } from './Translations';
 
 const TMDB_API_KEY = '63f16b494b9c234af1a87fa7c0e488ac';
 const TMDB_BASE = ['https:/', 'api.themoviedb.org', '3'].join('/');
@@ -29,6 +30,15 @@ const pendingRequests = new Map<string, { resolve: (text: string) => void; rejec
 });
 
 export async function nativeFetchJson(url: string): Promise<any> {
+  const data = await fetchJson(url);
+  // Also fetch TMDB text in the UI language, for display only. The data stays English so source matching still works.
+  if (/themoviedb\.org\/3\/(trending|movie|tv|discover|search\/multi)/.test(url)) {
+    void learnContent(url, data, fetchJson, url.includes('include_adult=true'));
+  }
+  return data;
+}
+
+async function fetchJson(url: string): Promise<any> {
   const webview = (window as any).chrome?.webview;
   if (!webview) {
     const res = await fetch(url);
@@ -45,7 +55,16 @@ export async function nativeFetchJson(url: string): Promise<any> {
   return JSON.parse(rawText);
 }
 
-function nativePostJson(url: string, bodyObj: unknown): Promise<any> {
+async function nativePostJson(url: string, bodyObj: unknown): Promise<any> {
+  const data = await postJson(url, bodyObj);
+  // AniList has no translated text, so each anime is looked up on TMDB (display only).
+  if (url === ANILIST_URL) {
+    void learnAnime(data?.data?.Page?.media ?? [], `${TMDB_BASE}`, TMDB_API_KEY.trim(), fetchJson, pickAnimeHit);
+  }
+  return data;
+}
+
+function postJson(url: string, bodyObj: unknown): Promise<any> {
   const webview = (window as any).chrome?.webview;
   if (!webview) {
     return fetch(url, {

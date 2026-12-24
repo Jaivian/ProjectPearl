@@ -6,8 +6,11 @@
 //    element that carries the old select's id, and `event.target.value` is the chosen option, as before.
 
 export interface SettingsViewModel {
+  language: string;
+  posters: readonly string[];
   sourceMode: string;
   lowResourceMode: boolean;
+  autoFullscreen: boolean;
   defaultAudioSubMode: string;
   keepUntaggedLinks: boolean;
   subtitleLanguage: string;
@@ -16,12 +19,15 @@ export interface SettingsViewModel {
   stillWatchingEpisodeLimit: number;
   subtitleLanguages: ReadonlyArray<{ id: string; label: string }>;
   adultEnabled: boolean;
+  adultIntro: boolean;
   adShieldEnabled: boolean;
   blockedTotal: number;
   historyCount: number;
   favoritesCount: number;
   cachePresent: boolean;
   autoUpdateOnStartup: boolean;
+  uiSounds: boolean;
+  soundStyle: string;
 }
 
 const ICONS: Record<string, string> = {
@@ -55,7 +61,7 @@ function row(label: string, hint: string, control: string, extraClass = ''): str
 }
 
 // The whole row is the click target; the switch is the visual.
-function toggleRow(id: string, label: string, hint: string, on: boolean): string {
+function toggleRow(id: string, label: string, hint: string, on: boolean, disabled = false): string {
   return `
       <label class="settings-row is-toggle" for="${id}">
         <div class="settings-text">
@@ -63,7 +69,7 @@ function toggleRow(id: string, label: string, hint: string, on: boolean): string
           <div class="settings-hint">${hint}</div>
         </div>
         <span class="pearl-switch">
-          <input type="checkbox" role="switch" id="${id}"${on ? ' checked' : ''} />
+          <input type="checkbox" role="switch" id="${id}"${on ? ' checked' : ''}${disabled ? ' disabled' : ''} />
           <span class="pearl-switch-track" aria-hidden="true"><span class="pearl-switch-thumb"></span></span>
         </span>
       </label>`;
@@ -104,6 +110,13 @@ export function buildSettingsHtml(vm: SettingsViewModel): string {
       .map((d) => `<option value="${esc(d.id)}"${d.id === vm.subtitleLanguage ? ' selected' : ''}>${esc(d.label)}</option>`)
       .join('');
 
+  const names: Record<string, string> = {
+    en: 'English', vi: 'Tiếng Việt', es: 'Español', fr: 'Français', de: 'Deutsch', pt: 'Português', it: 'Italiano', ru: 'Русский',
+    ja: '日本語', ko: '한국어', zh: '中文', ar: 'العربية', id: 'Bahasa Indonesia', th: 'ไทย', hi: 'हिन्दी', tr: 'Türkçe'
+  };
+  const uiLanguageOptions = vm.subtitleLanguages
+    .map((d) => `<option value="${esc(d.id)}"${d.id === vm.language ? ' selected' : ''}>${names[d.id] ?? esc(d.label)}</option>`)
+    .join('');
   const playback = card(
     'play',
     'blue',
@@ -130,6 +143,12 @@ export function buildSettingsHtml(vm: SettingsViewModel): string {
         'Low-resource mode',
         'Stops background torrent prefetching, and races only the link you click when a torrent starts.',
         vm.lowResourceMode
+      ) +
+      toggleRow(
+        'settings-auto-fullscreen',
+        'Auto fullscreen',
+        'Switches to fullscreen when you start playing any source.',
+        vm.autoFullscreen
       ) +
       toggleRow(
         'settings-still-watching',
@@ -210,7 +229,14 @@ export function buildSettingsHtml(vm: SettingsViewModel): string {
       'Include 18+ Content <span class="settings-badge">18+</span>',
       'Include adult-rated titles in search results and anime lists. Off by default.',
       vm.adultEnabled
-    )
+    ) +
+      toggleRow(
+        'settings-adult-intro',
+        '18+ entrance animation',
+        'Pink glow and artwork when you turn on 18+ content or open its tab. Available while 18+ content is on.',
+        vm.adultIntro,
+        !vm.adultEnabled
+      )
   );
 
   const history = card(
@@ -247,7 +273,24 @@ export function buildSettingsHtml(vm: SettingsViewModel): string {
       'When a newer version is found at startup, download and install it without asking. Pearl restarts to install it.',
       vm.autoUpdateOnStartup
     ) +
-      row(
+      toggleRow('settings-ui-sounds', 'UI Sound Effects', 'Soft sounds when you switch tabs, open titles and press controls.', vm.uiSounds) +
+    row(
+      'Sound style',
+      'Pick a set to hear it. Used when UI Sound Effects is on.',
+      segmented(
+        'settings-sound-style',
+        'Sound style',
+        [['pearl', 'Pearl'], ['glass', 'Glass'], ['wood', 'Wood'], ['soft', 'Soft'], ['deep', 'Deep']],
+        vm.soundStyle
+      ),
+      ' stack'
+    ) +
+    row(
+      'Stream sources',
+      'Add or manage your own sources.',
+      '<button type="button" id="settings-manage-sources" class="hud-btn settings-btn">Manage sources</button>'
+    ) +
+    row(
       'Catalog cache',
       `${vm.cachePresent ? 'A saved catalog is stored.' : 'No saved catalog.'} Clearing reloads it. Watch history and favorites are not affected.`,
       '<button type="button" id="settings-clear-cache" class="hud-btn settings-btn">Clear cache &amp; reload</button>'
@@ -264,6 +307,35 @@ export function buildSettingsHtml(vm: SettingsViewModel): string {
       )
   );
 
+  // One preview row. Starts at a different poster per row; a plain block stands in when there is none.
+  const posterRow = (row: number): string =>
+    '<div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px">' +
+    Array.from({ length: 6 }, (_, i) => {
+      const src = vm.posters.length ? vm.posters[(row * 6 + i) % vm.posters.length] : '';
+      const box = 'display:block;width:100%;aspect-ratio:4/5;border-radius:4px;background:var(--border)';
+      return src ? `<img src="${esc(src)}" alt="" loading="lazy" style="${box};object-fit:cover" />` : `<span style="${box}"></span>`;
+    }).join('') +
+    '</div>';
+
+  const language = card(
+    'captions',
+    'blue',
+    'Language',
+    'Choose the language Pearl is shown in.',
+    `<div class="settings-row stack">
+       <div class="settings-control">
+         <select id="settings-language" class="hud-select settings-select" style="min-height:44px" aria-label="Language" data-no-translate>${uiLanguageOptions}</select>
+       </div>
+     </div>
+     <div class="settings-hint">Preview</div>
+     <div aria-hidden="true" style="margin:6px 0 12px;padding:10px;border:1px solid var(--border);border-radius:12px;background:#05070d;display:flex;flex-direction:column;gap:6px;font-size:10px;line-height:1.4;overflow:hidden;overflow-wrap:anywhere">
+       <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center"><b style="letter-spacing:2px">● PEARL</b><span style="padding:2px 5px;border:1px solid var(--border);border-radius:99px">Home</span><span style="padding:2px 5px;border:1px solid var(--border);border-radius:99px">Discover</span><span style="padding:2px 5px;border:1px solid var(--border);border-radius:99px">Movies</span><span style="padding:2px 5px;border:1px solid var(--border);border-radius:99px">TV Shows</span><span style="padding:2px 5px;border:1px solid var(--border);border-radius:99px">Anime</span><span style="padding:2px 5px;border:1px solid var(--border);border-radius:99px">Favorites</span><span style="padding:2px 5px;border:1px solid var(--border);border-radius:99px">History</span></div>
+       <div style="display:flex;flex-wrap:wrap;gap:4px"><span style="padding:2px 5px;border:1px solid var(--border);border-radius:99px">Updates</span><span style="padding:2px 5px;border:1px solid var(--border);border-radius:99px">✕ Clear</span><span style="flex:1;min-width:90px;padding:2px 8px;border:1px solid var(--border);border-radius:99px">Search titles...</span></div>
+       <div style="padding:10px 10px 8px;border-radius:8px;background:linear-gradient(120deg,var(--border),transparent)"><span style="display:inline-block;padding:4px 10px;border-radius:6px;background:var(--accent);color:#000;font-weight:700">▶ Watch Now</span></div>
+       <div><div style="font-weight:700;margin-bottom:4px">Continue Watching</div>${posterRow(0)}</div><div><div style="font-weight:700;margin-bottom:4px">Recommended For You</div>${posterRow(1)}</div><div><div style="font-weight:700;margin-bottom:4px">New Picks</div>${posterRow(2)}</div>
+     </div>`
+  );
+
   return `
     <div id="pearl-settings-view" class="settings-page">
       <header class="settings-hero">
@@ -277,7 +349,7 @@ export function buildSettingsHtml(vm: SettingsViewModel): string {
         ${stat(vm.favoritesCount.toLocaleString(), 'Favorites', '', 'settings-stat-favorites')}
       </div>
 
-      <div class="settings-grid">${playback}${episodes}${privacy}${content}${history}${data}
+      <div class="settings-grid">${playback}${episodes}${privacy}${content}<div style="display:flex;flex-direction:column;gap:18px;min-width:0">${history}${language}</div>${data}
       </div>
 
       <p id="settings-status" class="settings-status" role="status" aria-live="polite"></p>

@@ -1,5 +1,6 @@
 import './style.css';
 import './adultTab.css';
+import adultIntroArt from './Pearl18Adult.png';
 import { buildSettingsHtml } from './settingsView';
 import { type MediaCategory, type MediaItem, type StreamingSource } from './data';
 import {
@@ -62,6 +63,8 @@ import {
   type WatchHistoryEntry,
   type WatchedEpisodeProgress
 } from './storage';
+import { initUiAudio, type SoundStyle } from './uiAudio';
+import { initTranslations, setUiLanguage } from './Translations';
 
 type NavCategory = 'home' | 'all' | MediaCategory | 'favorites' | 'history' | 'settings' | 'adult';
 
@@ -331,6 +334,12 @@ const SETTINGS_KEY = 'pearl_settings_v1';
 type SourceMode = 'auto' | 'embed' | 'http' | 'torrent';
 
 interface PearlSettings {
+  /** UI language. 'en' is the default. */
+  language: string;
+  uiSounds: boolean;
+  /** Pink glow + artwork on entering 18+. Only matters while 18+ content is enabled. */
+  adultIntro: boolean;
+  soundStyle: SoundStyle;
   /** Install a newer release found by the startup check without asking. */
   autoUpdateOnStartup: boolean;
   /** Which kind of link is listed first in stream lists. 'auto' keeps the built-in order. Nothing is hidden. */
@@ -347,6 +356,8 @@ interface PearlSettings {
   recordWatchHistory: boolean;
   /** "Are you still watching?" guard. Off by default: autoplay then behaves exactly as before. */
   stillWatchingPromptEnabled: boolean;
+  /** Go fullscreen whenever playback of any source starts. */
+  autoFullscreen: boolean;
   /** With the guard on: how many auto-played episodes in a row before Pearl asks instead of starting the next one. */
   stillWatchingEpisodeLimit: StillWatchingLimit;
 }
@@ -428,6 +439,10 @@ function subtitleTrackMatchesLanguage(trackName: string, language: SubtitleLangu
 
 // These defaults match Pearl's behaviour before the Settings tab existed.
 const DEFAULT_SETTINGS: PearlSettings = {
+  language: 'en',
+  uiSounds: true,
+  adultIntro: true,
+  soundStyle: 'pearl',
   autoUpdateOnStartup: false,
   sourceMode: 'auto',
   lowResourceMode: false,
@@ -436,6 +451,7 @@ const DEFAULT_SETTINGS: PearlSettings = {
   subtitleLanguage: 'any',
   recordWatchHistory: true,
   stillWatchingPromptEnabled: false,
+  autoFullscreen: false,
   stillWatchingEpisodeLimit: 5
 };
 
@@ -447,6 +463,12 @@ function sanitizeSettings(raw: unknown): PearlSettings {
     sourceMode: SOURCE_MODES.find((m) => m === r.sourceMode) ?? DEFAULT_SETTINGS.sourceMode,
     lowResourceMode: bool(r.lowResourceMode, DEFAULT_SETTINGS.lowResourceMode),
     autoUpdateOnStartup: bool(r.autoUpdateOnStartup, DEFAULT_SETTINGS.autoUpdateOnStartup),
+    language: SUBTITLE_LANGUAGES.find((d) => d.id === r.language)?.id ?? DEFAULT_SETTINGS.language,
+    uiSounds: bool(r.uiSounds, DEFAULT_SETTINGS.uiSounds),
+    adultIntro: bool(r.adultIntro, DEFAULT_SETTINGS.adultIntro),
+    soundStyle: ['pearl', 'glass', 'wood', 'soft', 'deep'].includes(r.soundStyle as string)
+      ? (r.soundStyle as SoundStyle)
+      : DEFAULT_SETTINGS.soundStyle,
     defaultAudioSubMode:
       AUDIO_SUB_MODES.find((m) => m === r.defaultAudioSubMode) ?? DEFAULT_SETTINGS.defaultAudioSubMode,
     keepUntaggedLinks: bool(r.keepUntaggedLinks, DEFAULT_SETTINGS.keepUntaggedLinks),
@@ -455,6 +477,7 @@ function sanitizeSettings(raw: unknown): PearlSettings {
         ? 'any'
         : SUBTITLE_LANGUAGES.find((d) => d.id === r.subtitleLanguage)?.id ?? DEFAULT_SETTINGS.subtitleLanguage,
     recordWatchHistory: bool(r.recordWatchHistory, DEFAULT_SETTINGS.recordWatchHistory),
+    autoFullscreen: bool(r.autoFullscreen, DEFAULT_SETTINGS.autoFullscreen),
     stillWatchingPromptEnabled: bool(r.stillWatchingPromptEnabled, DEFAULT_SETTINGS.stillWatchingPromptEnabled),
     stillWatchingEpisodeLimit:
       STILL_WATCHING_LIMITS.find((n) => n === Number(r.stillWatchingEpisodeLimit)) ?? DEFAULT_SETTINGS.stillWatchingEpisodeLimit
@@ -486,6 +509,7 @@ let pearlSettings: PearlSettings = loadSettings();
 function commitSettings(next: PearlSettings): boolean {
   const prev = pearlSettings;
   pearlSettings = sanitizeSettings(next);
+  if (prev.language !== pearlSettings.language) setUiLanguage(pearlSettings.language);
   if (prev.defaultAudioSubMode !== pearlSettings.defaultAudioSubMode) {
     // Only when the default itself changed, so unrelated toggles never reset a mode chosen this session.
     episodeStreamAudioSubMode = pearlSettings.defaultAudioSubMode;
@@ -498,6 +522,7 @@ window.addEventListener('storage', (e) => {
   if (e.key !== null && e.key !== SETTINGS_KEY) return;
   const prev = pearlSettings;
   pearlSettings = loadSettings();
+  setUiLanguage(pearlSettings.language);
   if (prev.defaultAudioSubMode !== pearlSettings.defaultAudioSubMode) {
     episodeStreamAudioSubMode = pearlSettings.defaultAudioSubMode;
   }
@@ -567,6 +592,8 @@ async function applyAdultContentChange(on: boolean): Promise<boolean> {
   clearCardCaches();
   clearAdultCache(); // the 18+ list is rebuilt under the new setting (and wiped from storage when turned off)
   syncAdultTab(on); // animates the 18+ tab in / out; if it is the open tab, switches back to Home first
+  if (on) playAdultIntro();
+  else stopAdultIntro();
   if (!on) clearHanimeCache(); // free the index; hanime sources are only offered while 18+ is on
   try {
     localStorage.removeItem(CATALOG_CACHE_KEY);
@@ -638,12 +665,24 @@ function renderSettingsView(): void {
     // Storage unavailable: treat as no cache.
   }
 
+  // Real posters for the Settings preview: the person's own titles first, then the cached catalog. Never 18+.
+  const cached = readCatalogCache();
+  const previewItems = [
+    ...getWatchHistorySorted().map((entry) => entry.item),
+    ...getFavorites(),
+    ...(cached ? [...cached.movies, ...cached.tv, ...cached.anime] : [])
+  ];
+  const posters = [...new Set(previewItems.filter((item) => item.poster && !isAdultItem(item)).map((item) => item.poster))];
+
   carouselsContainer.innerHTML = buildSettingsHtml({
+    posters: posters.slice(0, 18),
     ...pearlSettings,
     subtitleLanguages: SUBTITLE_LANGUAGES.map((d) => ({ id: d.id, label: d.label })),
     adultEnabled: isAdultEnabled(),
     adShieldEnabled: isAdShieldEnabled(),
     autoUpdateOnStartup: pearlSettings.autoUpdateOnStartup,
+    uiSounds: pearlSettings.uiSounds,
+    soundStyle: pearlSettings.soundStyle,
     blockedTotal: getTotalBlockedCount(),
     historyCount: count(visibleHistoryCount),
     favoritesCount: count(visibleFavoritesCount),
@@ -655,11 +694,26 @@ function renderSettingsView(): void {
     setSettingsStatus(ok ? 'Saved.' : 'Applied for this session, but could not be saved to storage.');
   };
 
+  document.getElementById('settings-language')?.addEventListener('change', (e) =>
+  {
+    applyPatch({ language: (e.target as HTMLSelectElement).value });
+    // Reload with empty catalog caches so every title and description is fetched again in the new language.
+    for (const key of [CATALOG_CACHE_KEY, ADULT_CATALOG_CACHE_KEY, HOME_RECS_CACHE_KEY]) localStorage.removeItem(key);
+    location.reload();
+  }
+  );
   document.getElementById('settings-source-mode')?.addEventListener('change', (e) =>
     applyPatch({ sourceMode: (e.target as HTMLSelectElement).value as SourceMode })
   );
   document.getElementById('settings-low-resource')?.addEventListener('change', (e) =>
     applyPatch({ lowResourceMode: (e.target as HTMLInputElement).checked })
+  );
+  document.getElementById('settings-sound-style')?.addEventListener('change', (e) =>
+    applyPatch({ soundStyle: (e.target as HTMLInputElement).value as SoundStyle })
+  );
+  document.getElementById('settings-manage-sources')?.addEventListener('click', openSourcesModal);
+  document.getElementById('settings-ui-sounds')?.addEventListener('change', (e) =>
+    applyPatch({ uiSounds: (e.target as HTMLInputElement).checked })
   );
   document.getElementById('settings-auto-update')?.addEventListener('change', (e) =>
     applyPatch({ autoUpdateOnStartup: (e.target as HTMLInputElement).checked })
@@ -675,6 +729,9 @@ function renderSettingsView(): void {
   );
   document.getElementById('settings-record-history')?.addEventListener('change', (e) =>
     applyPatch({ recordWatchHistory: (e.target as HTMLInputElement).checked })
+  );
+  document.getElementById('settings-auto-fullscreen')?.addEventListener('change', (e) =>
+    applyPatch({ autoFullscreen: (e.target as HTMLInputElement).checked })
   );
   document.getElementById('settings-still-watching')?.addEventListener('change', (e) =>
     applyPatch({ stillWatchingPromptEnabled: (e.target as HTMLInputElement).checked })
@@ -703,7 +760,16 @@ function renderSettingsView(): void {
       setSettingsStatus('Could not save this setting to storage.');
       return;
     }
+    // The Settings tab is not re-rendered on a toggle, so enable / disable the dependent switch in place.
+    const intro = document.getElementById('settings-adult-intro') as HTMLInputElement | null;
+    if (intro) intro.disabled = !on;
     setSettingsStatus(on ? '18+ content is included.' : '18+ content is hidden.');
+  });
+
+  document.getElementById('settings-adult-intro')?.addEventListener('change', (e) => {
+    const on = (e.target as HTMLInputElement).checked;
+    if (!on) stopAdultIntro();
+    applyPatch({ adultIntro: on });
   });
 
   document.getElementById('settings-reset')?.addEventListener('click', () => {
@@ -849,6 +915,30 @@ let adultTabTimer: number | undefined;
 function setAdultTabGap(tab: HTMLElement, tabs: HTMLElement): void {
   const gap = parseFloat(getComputedStyle(tabs).columnGap);
   tab.style.setProperty('--tab-adult-gap', `${Number.isFinite(gap) ? gap : 0}px`);
+}
+
+// 18+ entrance: a pink border glow with the artwork fading into the middle. Decorative only (never takes clicks).
+const ADULT_INTRO_MS = 4500; // keep in step with the animations in adultTab.css
+let adultIntroTimer: number | undefined;
+
+function stopAdultIntro(): void {
+  window.clearTimeout(adultIntroTimer);
+  document.querySelector('.adult-intro')?.remove();
+}
+
+function playAdultIntro(): void {
+  stopAdultIntro(); // restart instead of stacking
+  if (!pearlSettings.adultIntro) return;
+  const intro = document.createElement('div');
+  intro.className = 'adult-intro';
+  intro.setAttribute('aria-hidden', 'true');
+  const art = document.createElement('img');
+  art.className = 'adult-intro-art';
+  art.src = adultIntroArt;
+  art.alt = '';
+  intro.appendChild(art);
+  document.body.appendChild(intro);
+  adultIntroTimer = window.setTimeout(stopAdultIntro, ADULT_INTRO_MS);
 }
 
 // Back to the first tab (Home) when the 18+ tab that was open goes away.
@@ -1290,6 +1380,12 @@ function createCardElement(
   const meta = document.createElement('div');
   meta.className = 'card-meta';
   meta.textContent = `${item.year} • ${item.category.toUpperCase()}`;
+  if (isAdultItem(item)) {
+    const badge = document.createElement('span');
+    badge.className = 'badge-adult';
+    badge.textContent = '18+';
+    meta.append(' ', badge);
+  }
 
   overlay.append(title, meta);
   card.appendChild(overlay);
@@ -1870,6 +1966,7 @@ function closeDetailView(): void {
   detailViewOpen = false;
   modalSession++; // late async results for this page must not touch the next one
   currentDetailItem = null;
+  detailView.classList.remove('detail-view--adult');
   detailView.hidden = true;
   detailBody.innerHTML = '';
   document.body.classList.remove('detail-open');
@@ -2133,6 +2230,8 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
   // 18+ titles are hidden while the setting is off, so no path (card, hero, "back to details") may open one.
   if (!isShowable(item)) return;
   currentDetailItem = item;
+  // Pink accents follow the title's 18+ tag, not the tab it was opened from.
+  detailView.classList.toggle('detail-view--adult', isAdultItem(item));
   const session = ++modalSession;
   const historyMode = Boolean(options?.historyMode);
   lastDetailHistoryMode = historyMode;
@@ -2245,6 +2344,24 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
     const pick = pickPreferred() ?? renderedStreams[0];
     (pick ? rowFor.get(pick) : streamList.querySelector<HTMLElement>('.source-row'))?.click();
   });
+
+  // A film gets one episode-style card of its own. Clicking it does what Play does.
+  if (item.category === 'movie') {
+    const card = createEpisodeCard(
+      item,
+      { season: 1, episode: 1, title: item.title, overview: item.overview, thumbnail: item.backdrop || item.poster },
+      () => playBtn?.click(),
+      getWatchHistoryEntry(item.id)?.episodes?.[episodeProgressKey(1, 1)]
+    );
+    card.querySelector('.episode-badge')!.textContent = 'Movie';
+    const section = document.createElement('section');
+    section.className = 'detail-section';
+    const grid = document.createElement('div');
+    grid.className = 'episode-grid';
+    grid.appendChild(card);
+    section.appendChild(grid);
+    detailBody.querySelector('.detail-hero')!.after(section);
+  }
 
   // Continue Watching -> the full page (all seasons, favorites button). Same openDetailModal the cards use; the Back
   // button still returns to the row / tab this page was opened from.
@@ -2366,7 +2483,7 @@ async function openDetailModal(item: MediaItem, options?: { historyMode?: boolea
 
       visibleStreams.forEach((stream) => {
         const isHttp = !stream.magnetOrURL.toLowerCase().startsWith('magnet:?');
-        const row = document.createElement('div');
+       const row = document.createElement('div');
         row.className = 'stream-item source-row';
         row.tabIndex = 0;
         row.setAttribute('role', 'button');
@@ -3663,17 +3780,12 @@ function handlePlaybackStatusMessage(msg: PlaybackStatusMessage): void {
       setBuffering(true, msg.message || 'Finding peers & metadata...');
       hudStats.textContent = msg.message || 'Connecting to stream...';
 
-      // Safety net so a dropped host message can never leave the UI stuck in infinity loading
-      playbackUiFallbackTimer = window.setTimeout(() => {
-        setBuffering(false);
-        hudStats.textContent = 'Timed out waiting for torrent metadata or peers.';
-      }, 22000);
       break;
     }
 
     case 'PLAYBACK_ERROR': {
       clearPlaybackUiFallbackTimer();
-      setBuffering(false);
+      setBuffering(true, msg.message || 'Could not start stream.', "Couldn't play this stream");
       isPlaying = false;
       btnPlayPause.textContent = '▶';
       hudStats.textContent = msg.message || 'Could not start stream.';
@@ -4163,6 +4275,12 @@ function startPlayback(
   btnPlayPause.textContent = '❚❚';
   showHudTemporarily();
 
+  // Before the player branches below, so it covers embeds, direct media and torrents alike.
+  if (pearlSettings.autoFullscreen && !isFullscreen) {
+    enteredAutoFullscreen = true;
+    setFullscreen(true);
+  }
+
   if (playerMode === 'iframe' && isHttp) {
     embedActionToken += 1;
     clearEmbedLoadTimer();
@@ -4236,19 +4354,14 @@ function startPlayback(
   activePlaybackGeneration += 1;
   clearPlaybackUiFallbackTimer();
   hudStats.textContent = `Buffering • ${stream.seeders} seeders`;
-  setBuffering(true, isMagnet ? 'Finding peers & metadata...' : 'Loading stream...');
-
-  playbackUiFallbackTimer = window.setTimeout(() => {
-    setBuffering(false);
-    hudStats.textContent = 'Timed out waiting for torrent metadata or peers.';
-  }, 22000);
+  startNativeWait(isMagnet ? 'Finding peers & metadata...' : 'Loading stream...');
 
   const raceUris = isMagnet
     ? Array.from(new Set([stream.magnetOrURL, ...backupMagnets])).slice(0, pearlSettings.lowResourceMode ? 1 : 3)
     : [stream.magnetOrURL];
 
   // resumeMs: the host seeks there once, as soon as LibVLC can (0 = play from the start).
-  sendToHost({
+  lastPlayPayload = {
     action: 'PLAY_STREAM',
     title: item.title,
     uri: stream.magnetOrURL,
@@ -4256,7 +4369,8 @@ function startPlayback(
     season,
     episode,
     resumeMs: currentResumeSeconds > RESUME_MIN_SECONDS ? Math.round(currentResumeSeconds * 1000) : 0
-  });
+  };
+  sendToHost(lastPlayPayload);
   showResumeHint(currentResumeSeconds, true);
 
   applyVolumeUI(true);
@@ -4277,6 +4391,12 @@ function stopPlayback(options?: { keepItemContext?: boolean }) {
   });
   lastKnownPlaybackSeconds = 0;
   documentPlayingAudio = false;
+
+  // Closing the player undoes an automatic fullscreen. A window that was already fullscreen stays that way.
+  if (!options?.keepItemContext && enteredAutoFullscreen) {
+    enteredAutoFullscreen = false;
+    setFullscreen(false);
+  }
 
   activePlaybackGeneration += 1;
   clearPlaybackUiFallbackTimer();
@@ -4405,7 +4525,7 @@ timeline.addEventListener('click', (e) => {
   const rect = timeline.getBoundingClientRect();
   const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
   timelineProgress.style.width = `${ratio * 100}%`;
-  setBuffering(true, 'Seeking...');
+  if (btnPlayPause.textContent !== '▶') setBuffering(true, 'Seeking...');
   sendToHost({ action: 'SEEK_STREAM', position: ratio });
 });
 
@@ -4427,6 +4547,8 @@ document.getElementById('category-tabs')?.addEventListener('click', (e) => {
   document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
   target.classList.add('active');
   activeCategory = (target.dataset.category as NavCategory) || 'all';
+  if (activeCategory === 'adult') playAdultIntro();
+  else stopAdultIntro();
   clearTimeout(searchDebounce);
   refreshCatalogView();
 });
@@ -4464,6 +4586,8 @@ btnPlayPause.addEventListener('click', () => {
   isPlaying = !isPlaying;
   btnPlayPause.textContent = isPlaying ? '❚❚' : '▶';
   sendToHost({ action: isPlaying ? 'RESUME_STREAM' : 'PAUSE_STREAM' });
+  lastAdvanceAt = performance.now();
+  if (!isPlaying && nativeStarted) setBuffering(false);
   if (!isPlaying) saveWatchProgress(true);
 });
 
@@ -5141,14 +5265,15 @@ window.addEventListener('pagehide', () => saveWatchProgress(true));
 
   if (data.type === 'STREAM_STATS') {
     if (bufferingLabel && !playerBuffering?.classList.contains('hidden')) {
-      bufferingLabel.textContent = `Buffering • ${data.speed} (${data.peers} peers)`;
+      if (!playerBuffering?.classList.contains('timed-out')) {
+        bufferingLabel.textContent = `${data.speed} • ${data.peers} peers • ${data.progress}%`;
+      }
     }
     hudStats.textContent = `${data.speed} • ${data.peers} peers • ${data.progress}%`;
   }
 
   if (data.type === 'INIT_HUD') {
     clearPlaybackUiFallbackTimer();
-    setBuffering(false);
     hudTitle.textContent = data.title || 'Playing';
     hudStats.textContent = data.stats || 'Streaming';
     isPlaying = true;
@@ -5158,8 +5283,13 @@ window.addEventListener('pagehide', () => saveWatchProgress(true));
 
   if (data.type === 'TIME_UPDATE') {
     clearPlaybackUiFallbackTimer();
-    setBuffering(false);
     const currentMs = Number(data.currentMs ?? 0);
+    if (currentMs > 0 && currentMs !== lastNativeMs) {
+      lastNativeMs = currentMs;
+      lastAdvanceAt = performance.now();
+      nativeStarted = true;
+      setBuffering(false);
+    }
     const totalMs = Number(data.totalMs ?? 0);
     const pct = totalMs > 0 ? (currentMs / totalMs) * 100 : 0;
     timelineProgress.style.width = `${pct}%`;
@@ -5183,7 +5313,6 @@ window.addEventListener('pagehide', () => saveWatchProgress(true));
 
   if (data.type === 'TRACKS_LOADED') {
     clearPlaybackUiFallbackTimer();
-    setBuffering(false);
     audioSelect.innerHTML = (data.audioTracks || [])
       .map((t: any) => `<option value="${t.id}" ${t.id === data.currentAudio ? 'selected' : ''}>Audio: ${t.name}</option>`)
       .join('');
@@ -5364,12 +5493,20 @@ function openSourcesModal() {
   detailModal.showModal();
 }
 
-document.getElementById('btn-sources')?.addEventListener('click', openSourcesModal);
+document.getElementById('btn-clear-search')?.addEventListener('click', () => {
+  if (!searchInputEl) return;
+  searchInputEl.value = '';
+  searchQuery = '';
+  clearTimeout(searchDebounce);
+  refreshCatalogView();
+  searchInputEl.focus();
+});
 
 const btnFullscreen = document.getElementById('btn-fullscreen')!;
 // The bottom bar is hidden for embeds, so the top bar has its own button that runs the same handler.
 document.getElementById('btn-hud-fullscreen')!.addEventListener('click', () => btnFullscreen.click());
 let isFullscreen = false;
+let enteredAutoFullscreen = false; // true while the current fullscreen came from the Auto fullscreen setting
 
 function toggleFullscreen() {
   sendToHost({ action: 'TOGGLE_FULLSCREEN' });
@@ -5452,7 +5589,10 @@ function logFullscreen(source: string, extra: Record<string, unknown> = {}): voi
 // While an iframe embed is fullscreen, nothing of Pearl's (HUD, buttons, click catchers) may sit over it and swallow
 // its clicks. The class drives CSS (`body.embed-fullscreen #player-overlay ...`); removing it re-enables everything.
 function syncEmbedFullscreenUi(fullscreen: boolean = isFullscreen || Boolean(document.fullscreenElement)): void {
-  const on = fullscreen && playerMode === 'iframe' && document.body.classList.contains('iframe-mode');
+  // Auto fullscreen only enlarges Pearl's window, so its bar (Back, Episodes) has to stay clickable. The lock still
+  // applies when the embed puts itself in fullscreen.
+  const autoOnly = enteredAutoFullscreen && !lastHostElementFullscreen && !document.fullscreenElement;
+  const on = fullscreen && !autoOnly && playerMode === 'iframe' && document.body.classList.contains('iframe-mode');
   if (on === embedFullscreenActive && document.body.classList.contains('embed-fullscreen') === on) return;
   embedFullscreenActive = on;
   document.body.classList.toggle('embed-fullscreen', on);
@@ -5491,6 +5631,7 @@ function applyFullscreenState(
   const wasElement = lastHostElementFullscreen;
   isFullscreen = on;
   fullscreenPendingTarget = null;
+  if (wasOn && !on) enteredAutoFullscreen = false;
   if (typeof meta.elementFullscreen === 'boolean') lastHostElementFullscreen = meta.elementFullscreen;
 
   // The host is the authority for the window: when it says "not fullscreen", an element fullscreen that is still
@@ -5569,11 +5710,66 @@ renderUpdateIndicator();
 const playerBuffering = document.getElementById('player-buffering');
 const bufferingLabel = document.getElementById('buffering-label');
 
-function setBuffering(active: boolean, text = 'Buffering stream...') {
+// Native / torrent waiting card: connecting (nothing has played yet), buffering (playback stopped advancing) or timed out.
+const WAIT_TIMEOUT_MS = 30000;
+let nativeStarted = false;
+let lastNativeMs = -1;
+let lastAdvanceAt = 0;
+let waitingSince = 0; // 0 = not waiting
+let lastPlayPayload: Record<string, unknown> | null = null;
+
+function setBuffering(active: boolean, text = 'Buffering stream...', failure = '') {
   if (!playerBuffering) return;
+  if (active && !waitingSince) waitingSince = performance.now();
+  if (!active) waitingSince = 0;
   if (bufferingLabel) bufferingLabel.textContent = text;
+  const heading = document.getElementById('buffering-heading')!;
+  heading.textContent = failure || (nativeStarted ? 'Buffering' : 'Connecting to stream');
+  playerBuffering.classList.toggle('timed-out', failure !== '');
   playerBuffering.classList.toggle('hidden', !active);
+  document.getElementById('wait-actions')!.hidden = failure === '';
+  document.getElementById('wait-keep')!.hidden = failure !== 'Stream timed out';
+  playerOverlay.classList.toggle('is-waiting', active); // the card stays up even after the controls auto-hide
 }
+
+/** A new load: forget the last stream's progress and show the connecting card. */
+function startNativeWait(text: string): void {
+  nativeStarted = false;
+  lastNativeMs = -1;
+  waitingSince = 0;
+  setBuffering(true, text);
+}
+
+// The host only reports time while LibVLC plays, so a stall shows up as time that stops advancing.
+window.setInterval(() => {
+  if (!document.body.classList.contains('playing-mode') || document.body.classList.contains('iframe-mode')) return;
+  if (playerBuffering?.classList.contains('timed-out')) return;
+  const now = performance.now();
+  if (waitingSince) {
+    if (now - waitingSince > WAIT_TIMEOUT_MS) {
+      setBuffering(true, 'No data is arriving. Try again or pick a different source.', 'Stream timed out');
+    }
+  } else if (nativeStarted && btnPlayPause.textContent !== '▶' && now - lastAdvanceAt > 1500) {
+    setBuffering(true, 'Waiting for more data…');
+  }
+}, 500);
+
+document.getElementById('wait-keep')!.addEventListener('click', () => {
+  waitingSince = 0;
+  setBuffering(true, 'Still trying…');
+});
+document.getElementById('wait-retry')!.addEventListener('click', () => {
+  if (!lastPlayPayload) return;
+  const resumeMs = lastNativeMs > 0 ? lastNativeMs : lastPlayPayload.resumeMs;
+  activePlaybackGeneration += 1;
+  startNativeWait('Reconnecting…');
+  btnPlayPause.textContent = '❚❚';
+  sendToHost({ ...lastPlayPayload, resumeMs });
+});
+document.getElementById('wait-source')!.addEventListener('click', () => {
+  const episodes = document.getElementById('btn-return-episodes')!;
+  (episodes.style.display === 'none' ? document.getElementById('btn-back')! : episodes).click();
+});
 
 const VPN_NOTICE_SESSION_KEY = 'pearl_vpn_notice_shown_session';
 const VPN_NOTICE_DISMISSED_FOREVER_KEY = 'pearl_vpn_notice_do_not_show';
@@ -5739,4 +5935,33 @@ if (isHudWindow) {
 }
 
 removeStartMarkHistory(); // before anything reads history
+initTranslations(pearlSettings.language);
+initUiAudio(
+  () => pearlSettings.uiSounds,
+  () => pearlSettings.soundStyle
+);
 init();
+
+// The tab track scrolls sideways in a narrow window and its scrollbar is hidden, so let the mouse wheel move it.
+document.getElementById('category-tabs')?.addEventListener('wheel', (e) => {
+  const tabs = e.currentTarget as HTMLElement;
+  if (tabs.scrollWidth <= tabs.clientWidth || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+  tabs.scrollLeft += e.deltaY;
+  e.preventDefault();
+}, { passive: false });
+
+// The PEARL wordmark goes back to Home. It drops any search first, or Home would still be showing the results.
+function goHomeFromBrand(): void {
+  searchQuery = '';
+  if (searchInputEl) searchInputEl.value = '';
+  document.querySelector<HTMLElement>('#category-tabs .tab[data-category="home"]')?.click();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+const brandHome = document.getElementById('brand-home');
+brandHome?.addEventListener('click', goHomeFromBrand);
+brandHome?.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  e.preventDefault(); // Space would otherwise scroll the page
+  goHomeFromBrand();
+});

@@ -890,7 +890,9 @@ public partial class MainWindow : Window
 
         var env = await CoreWebView2Environment.CreateAsync(
             browserExecutableFolder: null,
-            userDataFolder: userDataFolder
+            userDataFolder: userDataFolder,
+            // Let embeds (VidLink) start playing with sound, without a click inside their iframe first.
+            options: new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required")
         );
         await WebUI.EnsureCoreWebView2Async(env);
         TorrentEngine.LogPerf($"[PERF] WebView2 ready at {bootSw.ElapsedMilliseconds}ms");

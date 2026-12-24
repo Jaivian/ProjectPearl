@@ -64,3 +64,49 @@
     animation-duration: 0.01ms;
   }
 }
+
+/* ---- 18+ entrance (main.ts playAdultIntro): pink border glow + artwork, 4.5s, never blocks clicks ---- */
+/* The page scrollbar is drawn over fixed overlays and would cut off the right border, so hide it during the intro. */
+html:has(.adult-intro) {
+  scrollbar-width: none;
+}
+
+.adult-intro {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  border: 2px solid rgba(244, 114, 182, 0.85);
+  box-shadow: inset 0 0 60px rgba(244, 114, 182, 0.5), inset 0 0 16px rgba(244, 114, 182, 0.7);
+  animation: adult-intro-fade 4.5s ease-in-out both;
+}
+
+.adult-intro-art {
+  max-width: 70vw;
+  max-height: 70vh;
+  object-fit: contain;
+  filter: drop-shadow(0 0 28px rgba(244, 114, 182, 0.65));
+  /* Soft lower edge, so the figure melts into the screen instead of ending in a hard cut. */
+  -webkit-mask-image: linear-gradient(to bottom, #000 78%, transparent);
+  mask-image: linear-gradient(to bottom, #000 78%, transparent);
+  animation: adult-intro-rise 4.5s ease-out both;
+}
+
+@keyframes adult-intro-fade {
+  0%, 100% { opacity: 0; }
+  18%, 78% { opacity: 1; }
+}
+
+@keyframes adult-intro-rise {
+  from { transform: scale(0.85); }
+  25%, to { transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .adult-intro,
+  .adult-intro-art {
+    animation: none;
+  }
+}

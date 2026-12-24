@@ -9,7 +9,7 @@
     <!-- Main Catalog View -->
     <div id="app-shell">
       <header class="navbar">
-        <div class="brand">
+        <div class="brand" id="brand-home" role="button" tabindex="0" aria-label="Pearl: go to Home" title="Go to Home">
           <span class="pearl-dot"></span>
           <h1>PEARL</h1>
         </div>
@@ -31,10 +31,10 @@
         <div class="search-box">
           <button id="btn-updates" class="tab update-btn" style="border: 1px solid var(--border);" title="Check for Updates">
             <span>Updates</span>
-            <span id="update-version-badge" class="version-badge">v1.0.3</span>
+            <span id="update-version-badge" class="version-badge">v1.0.6</span>
             <span id="update-dot" class="update-dot hidden" aria-hidden="true"></span>
           </button>
-          <button id="btn-sources" class="tab" style="border: 1px solid var(--border);">⚙ Sources</button>
+          <button id="btn-clear-search" type="button" class="tab" style="border: 1px solid var(--border);" title="Clear the search bar">✕ Clear</button>
           <!-- <button id="btn-test-stream" class="tab" style="border: 1px solid var(--accent); color: var(--accent);">▶ Test Player</button> -->
           <input type="text" id="search-input" placeholder="Search titles..." autocomplete="off" />
         </div>
@@ -52,7 +52,7 @@
     <!-- Full-viewport Detail Page (movie / show / anime). Swaps with #app-shell; one page scroll, sticky Back bar. -->
     <section id="detail-view" class="detail-view" aria-label="Details" hidden>
       <div class="detail-topbar">
-        <button id="detail-back-btn" type="button" class="hud-btn detail-back-btn">← Back</button>
+        <button id="detail-back-btn" type="button" class="hud-btn detail-back-btn">Back</button>
       </div>
       <div id="detail-body" class="detail-body"></div>
     </section>
@@ -139,9 +139,15 @@
         </div>
       </div>
 
-      <div id="player-buffering" class="player-buffering">
+      <div id="player-buffering" class="player-buffering hidden" role="status">
         <div class="pearl-spinner"></div>
-        <span id="buffering-label">Connecting to stream...</span>
+        <strong id="buffering-heading">Connecting to stream</strong>
+        <span id="buffering-label">Finding peers…</span>
+        <div id="wait-actions" class="wait-actions" hidden>
+          <button id="wait-keep" type="button" class="hud-btn">Keep waiting</button>
+          <button id="wait-retry" type="button" class="hud-btn">Try again</button>
+          <button id="wait-source" type="button" class="hud-btn">Choose another source</button>
+        </div>
       </div>
 
       <div class="hud-bottom">

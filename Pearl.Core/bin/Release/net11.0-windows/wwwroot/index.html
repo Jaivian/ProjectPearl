@@ -4,14 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Pearl</title>
-    <script type="module" crossorigin src="/assets/index-D2_sV1OF.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-BXu9rwLw.css">
+    <script type="module" crossorigin src="/assets/index-BiNBGUWn.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BoOVhQad.css">
   </head>
   <body>
     <!-- Main Catalog View -->
     <div id="app-shell">
       <header class="navbar">
-        <div class="brand">
+        <div class="brand" id="brand-home" role="button" tabindex="0" aria-label="Pearl: go to Home" title="Go to Home">
           <span class="pearl-dot"></span>
           <h1>PEARL</h1>
         </div>
@@ -36,7 +36,7 @@
             <span id="update-version-badge" class="version-badge">v1.0.6</span>
             <span id="update-dot" class="update-dot hidden" aria-hidden="true"></span>
           </button>
-          <button id="btn-sources" class="tab" style="border: 1px solid var(--border);">⚙ Sources</button>
+          <button id="btn-clear-search" type="button" class="tab" style="border: 1px solid var(--border);" title="Clear the search bar">✕ Clear</button>
           <!-- <button id="btn-test-stream" class="tab" style="border: 1px solid var(--accent); color: var(--accent);">▶ Test Player</button> -->
           <input type="text" id="search-input" placeholder="Search titles..." autocomplete="off" />
         </div>
@@ -54,7 +54,7 @@
     <!-- Full-viewport Detail Page (movie / show / anime). Swaps with #app-shell; one page scroll, sticky Back bar. -->
     <section id="detail-view" class="detail-view" aria-label="Details" hidden>
       <div class="detail-topbar">
-        <button id="detail-back-btn" type="button" class="hud-btn detail-back-btn">← Back</button>
+        <button id="detail-back-btn" type="button" class="hud-btn detail-back-btn">Back</button>
       </div>
       <div id="detail-body" class="detail-body"></div>
     </section>
@@ -75,15 +75,15 @@
 
     <!-- Transparent Auto-Hiding Video Player HUD -->
     <div id="player-overlay" class="player-overlay hidden">
+      <div id="hud-reveal" aria-hidden="true"></div>
       <div class="hud-top">
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <button id="btn-back" class="hud-btn">← Back to Browse</button>
-          <button id="btn-return-episodes" class="hud-btn" title="Return to episode list">
-            🏠 Return to episode list
-          </button>
-          <button id="btn-player-mode" class="hud-btn" title="Switch between Native LibVLC and IFrame Mode">
-            Mode: Native
-          </button>
+        <button id="btn-back" class="hud-btn" title="Back to Browse">Back</button>
+        <div class="hud-title-group">
+          <h2 id="hud-title">Title</h2>
+          <span id="hud-stream-stats" class="stats-pill">Connecting to peers...</span>
+        </div>
+        <div id="hud-actions" class="hud-actions">
+          <button id="btn-return-episodes" class="hud-btn" title="Return to episode list">Episodes</button>
           <!-- Ad & Tracker Shield: only visible during web/embed playback (toggled from main.ts) -->
           <div id="shield-wrap" class="shield-wrap" hidden>
             <button
@@ -137,16 +137,19 @@
               <p id="shield-empty" class="shield-empty">Nothing blocked yet. Ads, trackers and popups are stopped automatically.</p>
             </div>
           </div>
-        </div>
-        <div class="hud-title-group">
-          <h2 id="hud-title">Title</h2>
-          <span id="hud-stream-stats" class="stats-pill">Connecting to peers...</span>
+          <button id="btn-hud-fullscreen" class="hud-btn" title="Toggle Fullscreen (F)" aria-label="Toggle Fullscreen">⛶</button>
         </div>
       </div>
 
-      <div id="player-buffering" class="player-buffering">
+      <div id="player-buffering" class="player-buffering hidden" role="status">
         <div class="pearl-spinner"></div>
-        <span id="buffering-label">Connecting to stream...</span>
+        <strong id="buffering-heading">Connecting to stream</strong>
+        <span id="buffering-label">Finding peers…</span>
+        <div id="wait-actions" class="wait-actions" hidden>
+          <button id="wait-keep" type="button" class="hud-btn">Keep waiting</button>
+          <button id="wait-retry" type="button" class="hud-btn">Try again</button>
+          <button id="wait-source" type="button" class="hud-btn">Choose another source</button>
+        </div>
       </div>
 
       <div class="hud-bottom">
