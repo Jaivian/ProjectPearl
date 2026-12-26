@@ -1,4 +1,4 @@
-export type MediaCategory = "movie" | "tv" | "anime" | "sports" | "livetv"
+export type MediaCategory = "movie" | "tv" | "anime" | "livetv"
 
 export interface StreamingSource {
     id: string
@@ -97,18 +97,4 @@ export const catalogData: MediaItem[] = [
       { id: 's6', label: 'Severance.S01E01.2160p.ATVP.WEB-DL.DDP5.1.DV.HEVC', quality: '4K HDR', size: '5.8 GB', seeders: 780, magnetOrURL: 'magnet:?xt=urn:btih:sample_severance' }
     ]
   },
-  {
-    id: 'sp1',
-    title: 'Formula 1: Grand Prix Replay & Live Feed',
-    category: 'sports',
-    year: 2026,
-    rating: 'LIVE',
-    backdrop: 'https://unsplash.com',
-    poster: 'https://unsplash.com',
-    overview: '60fps main race feed and full weekend qualifying replay with multi-audio commentary.',
-    streams: [
-      { id: 's7', label: 'F1.2026.Main.Feed.1080p60.SkyF1.HLS', quality: 'LIVE HLS', size: 'Stream', seeders: 999, magnetOrURL: 'http://127.0.0' },
-      { id: 's8', label: 'Formula1.2026.Race.Replay.2160p50.HEVC.mkv', quality: '4K HDR', size: '14.2 GB', seeders: 530, magnetOrURL: 'magnet:?xt=urn:btih:sample_f1' }
-    ]
-  }
 ]

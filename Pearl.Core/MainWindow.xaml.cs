@@ -895,6 +895,33 @@ public partial class MainWindow : Window
             options: new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required")
         );
         await WebUI.EnsureCoreWebView2Async(env);
+         // Messy VidLink hackfix: unmute once when a video starts. Because this stupid source keeps muting itself on startup and theres no other fix....
+        await WebUI.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(@"
+        (() => {
+        const isVidlink = (url) => {
+            try {
+            const u = new URL(url);
+            return u.hostname === 'vidlink.pro' || u.hostname.endsWith('.vidlink.pro')
+                || u.host === 'localhost:8080';
+            } catch { return false; }
+        };
+        const origins = [location.href, ...Array.from(location.ancestorOrigins || [])];
+        if (!origins.some(isVidlink)) return;
+
+        const done = new WeakMap(); // video -> source already handled
+        document.addEventListener('playing', (e) => {
+            const v = e.target;
+            if (!(v instanceof HTMLVideoElement) || done.get(v) === v.currentSrc) return;
+            done.set(v, v.currentSrc);
+            const unmute = () => {
+            v.muted = false;
+            if (v.volume === 0) v.volume = 1;
+            };
+            unmute();
+            setTimeout(unmute, 1000); // in case the player mutes again while loading
+        }, true);
+        })();
+        ");
         TorrentEngine.LogPerf($"[PERF] WebView2 ready at {bootSw.ElapsedMilliseconds}ms");
 
         WebUI.CoreWebView2.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.None;

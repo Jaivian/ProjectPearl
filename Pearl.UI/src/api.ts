@@ -55,7 +55,7 @@ async function fetchJson(url: string): Promise<any> {
   return JSON.parse(rawText);
 }
 
-async function nativePostJson(url: string, bodyObj: unknown): Promise<any> {
+export async function nativePostJson(url: string, bodyObj: unknown): Promise<any> {
   const data = await postJson(url, bodyObj);
   // AniList has no translated text, so each anime is looked up on TMDB (display only).
   if (url === ANILIST_URL) {
@@ -268,69 +268,6 @@ export async function fetchTrendingTV(): Promise<MediaItem[]> {
     } catch (err) {
       console.error('TMDB TV failed:', err);
       return catalogData.filter((i) => i.category === 'tv');
-    }
-  });
-}
-
-export const SPORTS_MF_PREFIX = 'mfsports-';
-
-export async function fetchSportsEvents(): Promise<MediaItem[]> {
-  const base = getMediaFusionBase();
-  if (!base) return catalogData.filter((i) => i.category === 'sports');
-
-  const cacheKey = `sports:${base}`;
-  const cached = getCachedCards(cacheKey);
-  if (cached) return cached;
-
-  return runDeduped(cacheKey, async () => {
-    try {
-      const manifest = await withDeadline(nativeFetchJson(`${base}/manifest.json`), CATALOG_TIMEOUT);
-
-      const sportsCatalogs = (manifest?.catalogs || []).filter((c: any) => {
-        if (!c?.id || (Array.isArray(c.extra) && c.extra.some((x: any) => x?.isRequired))) return false;
-        if (c.type === 'events') return true;
-        return /(sport|football|soccer|basketball|nba|nfl|formula|f1|motogp|ufc|mma|boxing|cricket|tennis|rugby|hockey|nhl|mlb|wwe)/i.test(
-          `${c.id} ${c.name || ''}`
-        );
-      });
-
-      const settled = await Promise.allSettled(
-        sportsCatalogs.map(async (cat: any) => {
-          const url = `${base}/catalog/${encodeURIComponent(cat.type)}/${encodeURIComponent(cat.id)}.json`;
-          const data = await withDeadline(nativeFetchJson(url), CATALOG_TIMEOUT);
-          return { cat, metas: Array.isArray(data?.metas) ? data.metas : [] };
-        })
-      );
-
-      const seen = new Set<string>();
-      const items: MediaItem[] = [];
-
-      for (const res of settled) {
-        if (res.status !== 'fulfilled') continue;
-        const { cat, metas } = res.value;
-        for (const m of metas) {
-          if (!m?.id || seen.has(m.id)) continue;
-          seen.add(m.id);
-          items.push({
-            id: `${SPORTS_MF_PREFIX}${cat.type}:${m.id}`,
-            title: m.name || 'Sports Event',
-            category: 'sports',
-            year: m.releaseInfo ? Number(String(m.releaseInfo).slice(0, 4)) || 2026 : 2026,
-            rating: cat.name || 'SPORTS',
-            backdrop: m.background || m.poster || '',
-            poster: m.poster || m.background || '',
-            overview: m.description || cat.name || 'Live & Replay Sports',
-            streams: []
-          });
-        }
-      }
-
-      if (items.length === 0) return catalogData.filter((i) => i.category === 'sports');
-      setCachedCards(cacheKey, items);
-      return items;
-    } catch (err) {
-      console.error('Sports fetch failed:', err);
-      return catalogData.filter((i) => i.category === 'sports');
     }
   });
 }
@@ -1054,7 +991,7 @@ export const LIVETV_CATEGORY: MediaCategory = 'livetv';
 const liveChannelsCache = new Map<string, { at: number; data: MediaItem[] }>();
 
 /**
- * Fetches Live TV channels (/catalog/tv/...json) and Live Sport Events (/catalog/events/...json)
+ * Fetches Live TV channels (/catalog/tv/...json)
  * from the MediaFusion addon configured in stream.ts, returning cached MediaItem[] with category 'livetv'.
  */
 export async function fetchLiveTV(): Promise<MediaItem[]> {
@@ -1068,14 +1005,14 @@ export async function fetchLiveTV(): Promise<MediaItem[]> {
     try {
       const manifest = await withDeadline(nativeFetchJson(`${base}/manifest.json`), CATALOG_TIMEOUT);
 
-      const catalogs: { type: 'tv' | 'events'; id: string }[] = (manifest?.catalogs || [])
+      const catalogs: { type: 'tv'; id: string }[] = (manifest?.catalogs || [])
         .filter(
           (c: any) =>
-            (c?.type === 'tv' || c?.type === 'events') &&
+            c?.type === 'tv' &&
             typeof c.id === 'string' &&
             !(Array.isArray(c.extra) && c.extra.some((x: any) => x?.isRequired))
         )
-        .map((c: any) => ({ type: c.type as 'tv' | 'events', id: c.id }));
+        .map((c: any) => ({ type: c.type as 'tv', id: c.id }));
 
       const pageJobs = catalogs.flatMap((cat) =>
         Array.from({ length: LIVETV_MAX_PAGES }, (_, page) => ({
@@ -1103,19 +1040,19 @@ export async function fetchLiveTV(): Promise<MediaItem[]> {
 
       for (const res of settled) {
         if (res.status !== 'fulfilled') continue;
-        const { cat, metas } = res.value;
+        const { metas } = res.value;
         for (const m of metas) {
           if (!m?.id || seen.has(m.id)) continue;
           seen.add(m.id);
           items.push({
             id: `${LIVETV_PREFIX}${m.id}`,
-            title: m.name || (cat.type === 'events' ? 'Live Event' : 'Live Channel'),
+            title: m.name || 'Live Channel',
             category: LIVETV_CATEGORY,
             year: new Date().getFullYear(),
             rating: 'LIVE',
             backdrop: m.background || m.poster || m.logo || '',
             poster: m.poster || m.logo || m.background || '',
-            overview: m.description || (cat.type === 'events' ? 'Live Event' : 'Live TV Channel'),
+            overview: m.description || 'Live TV Channel',
             streams: []
           });
         }

@@ -11,6 +11,7 @@ export interface SettingsViewModel {
   sourceMode: string;
   lowResourceMode: boolean;
   autoFullscreen: boolean;
+  autoFullscreenOnStart: boolean;
   defaultAudioSubMode: string;
   keepUntaggedLinks: boolean;
   subtitleLanguage: string;
@@ -227,7 +228,7 @@ export function buildSettingsHtml(vm: SettingsViewModel): string {
     toggleRow(
       'settings-adult-content',
       'Include 18+ Content <span class="settings-badge">18+</span>',
-      'Include adult-rated titles in search results and anime lists. Off by default.',
+      'Include adult-rated titles in search results and anime lists. Off by default. This is here to stop any adult content from accidentally showing up alongside regular content.',
       vm.adultEnabled
     ) +
       toggleRow(
@@ -273,6 +274,12 @@ export function buildSettingsHtml(vm: SettingsViewModel): string {
       'When a newer version is found at startup, download and install it without asking. Pearl restarts to install it.',
       vm.autoUpdateOnStartup
     ) +
+        toggleRow(
+      'settings-fullscreen-on-start',
+      'Start in fullscreen',
+      'Open Pearl in fullscreen when it launches.',
+      vm.autoFullscreenOnStart
+    ) +
       toggleRow('settings-ui-sounds', 'UI Sound Effects', 'Soft sounds when you switch tabs, open titles and press controls.', vm.uiSounds) +
     row(
       'Sound style',
@@ -308,14 +315,16 @@ export function buildSettingsHtml(vm: SettingsViewModel): string {
   );
 
   // One preview row. Starts at a different poster per row; a plain block stands in when there is none.
-  const posterRow = (row: number): string =>
-    '<div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px">' +
-    Array.from({ length: 6 }, (_, i) => {
-      const src = vm.posters.length ? vm.posters[(row * 6 + i) % vm.posters.length] : '';
-      const box = 'display:block;width:100%;aspect-ratio:4/5;border-radius:4px;background:var(--border)';
-      return src ? `<img src="${esc(src)}" alt="" loading="lazy" style="${box};object-fit:cover" />` : `<span style="${box}"></span>`;
-    }).join('') +
-    '</div>';
+const posterRow = (row: number): string =>
+  '<div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px">' +
+  Array.from({ length: 6 }, (_, i) => {
+    const src = vm.posters[row * 6 + i];
+    const box = 'display:block;width:100%;aspect-ratio:4/5;border-radius:4px;background:var(--border)';
+    return src
+      ? `<img data-poster-slot src="${esc(src)}" alt="" style="${box};object-fit:cover" />`
+      : `<span data-poster-slot style="${box}"></span>`;
+  }).join('') +
+  '</div>';
 
   const language = card(
     'captions',

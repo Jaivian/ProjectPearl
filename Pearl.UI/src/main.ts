@@ -11,7 +11,6 @@ import {
   fetchCategoryTV,
   fetchCategoryAnime,
   fetchAdultCatalog,
-  fetchSportsEvents,
   fetchLiveTV,
   searchAllCatalog,
   clearCardCaches,
@@ -104,7 +103,6 @@ let hudTimeout: number | undefined;
 let moviesCache: MediaItem[] = [];
 let tvCache: MediaItem[] = [];
 let animeCache: MediaItem[] = [];
-let sportsCache: MediaItem[] = [];
 let liveTvCache: MediaItem[] = [];
 
 const heroBanner = document.getElementById('hero-banner')!;
@@ -139,7 +137,6 @@ interface CatalogCachePayload {
   movies: MediaItem[];
   anime: MediaItem[];
   tv: MediaItem[];
-  sports: MediaItem[];
 }
 
 function readCatalogCache(): CatalogCachePayload | null {
@@ -152,8 +149,7 @@ function readCatalogCache(): CatalogCachePayload | null {
       typeof parsed.savedAt !== 'number' ||
       !Array.isArray(parsed.movies) ||
       !Array.isArray(parsed.anime) ||
-      !Array.isArray(parsed.tv) ||
-      !Array.isArray(parsed.sports)
+      !Array.isArray(parsed.tv)
     ) {
       return null;
     }
@@ -171,7 +167,6 @@ function readCatalogCache(): CatalogCachePayload | null {
       movies: parsed.movies,
       anime: parsed.anime,
       tv: parsed.tv,
-      sports: parsed.sports,
     };
   } catch {
     return null;
@@ -358,6 +353,8 @@ interface PearlSettings {
   stillWatchingPromptEnabled: boolean;
   /** Go fullscreen whenever playback of any source starts. */
   autoFullscreen: boolean;
+  /** Go fullscreen when Pearl starts. */
+  autoFullscreenOnStart: boolean;
   /** With the guard on: how many auto-played episodes in a row before Pearl asks instead of starting the next one. */
   stillWatchingEpisodeLimit: StillWatchingLimit;
 }
@@ -452,6 +449,7 @@ const DEFAULT_SETTINGS: PearlSettings = {
   recordWatchHistory: true,
   stillWatchingPromptEnabled: false,
   autoFullscreen: false,
+  autoFullscreenOnStart: false,
   stillWatchingEpisodeLimit: 5
 };
 
@@ -478,6 +476,7 @@ function sanitizeSettings(raw: unknown): PearlSettings {
         : SUBTITLE_LANGUAGES.find((d) => d.id === r.subtitleLanguage)?.id ?? DEFAULT_SETTINGS.subtitleLanguage,
     recordWatchHistory: bool(r.recordWatchHistory, DEFAULT_SETTINGS.recordWatchHistory),
     autoFullscreen: bool(r.autoFullscreen, DEFAULT_SETTINGS.autoFullscreen),
+    autoFullscreenOnStart: bool(r.autoFullscreenOnStart, DEFAULT_SETTINGS.autoFullscreenOnStart),
     stillWatchingPromptEnabled: bool(r.stillWatchingPromptEnabled, DEFAULT_SETTINGS.stillWatchingPromptEnabled),
     stillWatchingEpisodeLimit:
       STILL_WATCHING_LIMITS.find((n) => n === Number(r.stillWatchingEpisodeLimit)) ?? DEFAULT_SETTINGS.stillWatchingEpisodeLimit
@@ -672,7 +671,14 @@ function renderSettingsView(): void {
     ...getFavorites(),
     ...(cached ? [...cached.movies, ...cached.tv, ...cached.anime] : [])
   ];
-  const posters = [...new Set(previewItems.filter((item) => item.poster && !isAdultItem(item)).map((item) => item.poster))];
+  const uniquePosters = (items: typeof previewItems): string[] => [
+  ...new Set(
+    new Map(
+      items.filter((i) => i.poster && !isAdultItem(i)).map((i) => [i.title.toLowerCase(), i.poster])
+    ).values()
+  )
+];
+const posters = uniquePosters(previewItems);
 
   carouselsContainer.innerHTML = buildSettingsHtml({
     posters: posters.slice(0, 18),
@@ -688,6 +694,24 @@ function renderSettingsView(): void {
     favoritesCount: count(visibleFavoritesCount),
     cachePresent
   });
+
+  if (posters.length < 18) {
+  void Promise.all([fetchTrendingMovies(), fetchTrendingTV()])
+    .then(([movies, tv]) => {
+      const all = uniquePosters([...previewItems, ...movies, ...tv]);
+      document.querySelectorAll<HTMLElement>('span[data-poster-slot]').forEach((slot) => {
+        const next = all.find((src) => !posters.includes(src));
+        if (!next) return;
+        posters.push(next);
+        const img = document.createElement('img');
+        img.src = next;
+        img.alt = '';
+        img.style.cssText = slot.style.cssText + ';object-fit:cover';
+        slot.replaceWith(img);
+      });
+    })
+    .catch(() => {}); // offline: the empty slots stay blank
+}
 
   const applyPatch = (patch: Partial<PearlSettings>) => {
     const ok = commitSettings({ ...pearlSettings, ...patch });
@@ -729,6 +753,9 @@ function renderSettingsView(): void {
   );
   document.getElementById('settings-record-history')?.addEventListener('change', (e) =>
     applyPatch({ recordWatchHistory: (e.target as HTMLInputElement).checked })
+  );
+  document.getElementById('settings-fullscreen-on-start')?.addEventListener('change', (e) =>
+    applyPatch({ autoFullscreenOnStart: (e.target as HTMLInputElement).checked })
   );
   document.getElementById('settings-auto-fullscreen')?.addEventListener('change', (e) =>
     applyPatch({ autoFullscreen: (e.target as HTMLInputElement).checked })
@@ -840,7 +867,6 @@ function renderSettingsView(): void {
     moviesCache = [];
     tvCache = [];
     animeCache = [];
-    sportsCache = [];
     liveTvCache = [];
 
     let reloaded = false;
@@ -1803,8 +1829,7 @@ async function refreshCatalogView() {
     renderDiscoverView([
       { title: 'Trending Movies', items: visibleItems(moviesCache) },
       { title: 'Popular Anime (Live AniList)', items: visibleItems(animeCache) },
-      { title: 'Top TV Shows', items: visibleItems(tvCache) },
-      { title: 'Live & Replay Sports', items: sportsCache }
+      { title: 'Top TV Shows', items: visibleItems(tvCache) }
     ]);
   } else if (activeCategory === 'movie') {
     const shownMovies = visibleItems(moviesCache);
@@ -1852,8 +1877,6 @@ async function refreshCatalogView() {
         showEmptyMessage('No 18+ titles found right now.');
       }
     }
-  } else if (activeCategory === 'sports') {
-    renderSections([{ title: 'Live & Replay Sports', items: sportsCache }], true);
   } else if (activeCategory === 'livetv') {
     if (liveTvCache.length > 0) {
       renderSections([{ title: `Live TV (${liveTvCache.length})`, items: liveTvCache }], true);
@@ -4293,7 +4316,7 @@ function startPlayback(
     else endShieldSession();
 
     if (isDirectMedia) {
-      const hlsCdn = 'https://jsdelivr.net' + '/npm/hls.js@latest';
+      const hlsCdn = 'https://cdn.jsdelivr.net' + '/npm/hls.js@latest';
       embedIframe.removeAttribute('src');
 
       configureEmbedIframe(embedIframe, {
@@ -5819,11 +5842,10 @@ function showVpnNoticeIfNeeded() {
 // Fetches the trending lists, keeps whatever succeeded in memory, and rewrites the saved cache.
 // Used by init() and by Settings > "Clear cache & reload". Returns true if any list was updated.
 async function loadTrendingCatalogs(): Promise<boolean> {
-  const [moviesRes, animeRes, tvRes, sportsRes] = await Promise.allSettled([
+  const [moviesRes, animeRes, tvRes] = await Promise.allSettled([
     fetchTrendingMovies(),
     fetchTrendingAnime(),
     fetchTrendingTV(),
-    fetchSportsEvents(),
   ]);
 
   let updatedAny = false;
@@ -5840,17 +5862,12 @@ async function loadTrendingCatalogs(): Promise<boolean> {
     tvCache = tvRes.value;
     updatedAny = true;
   }
-  if (sportsRes.status === 'fulfilled' && sportsRes.value.length > 0) {
-    sportsCache = sportsRes.value;
-    updatedAny = true;
-  }
 
   if (updatedAny) {
     writeCatalogCache({
       movies: moviesCache,
       anime: animeCache,
       tv: tvCache,
-      sports: sportsCache,
     });
   }
 
@@ -5911,7 +5928,6 @@ async function init() {
     moviesCache = cached.movies;
     animeCache = cached.anime;
     tvCache = cached.tv;
-    sportsCache = cached.sports;
     refreshCatalogView();
   } else {
     carouselsContainer.innerHTML = renderCatalogSkeletonGrid();
@@ -5941,6 +5957,15 @@ initUiAudio(
   () => pearlSettings.soundStyle
 );
 init();
+
+// Once per launch: a page reload (such as a language change) must not undo the person leaving fullscreen.
+if (!isHudWindow && !sessionStorage.getItem('pearl_started')) {
+  sessionStorage.setItem('pearl_started', '1');
+  if (pearlSettings.autoFullscreenOnStart) {
+    setFullscreen(true);
+    requestHostFullscreenState();
+  }
+}
 
 // The tab track scrolls sideways in a narrow window and its scrollbar is hidden, so let the mouse wheel move it.
 document.getElementById('category-tabs')?.addEventListener('wheel', (e) => {

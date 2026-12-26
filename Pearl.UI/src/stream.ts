@@ -1,5 +1,5 @@
 import { type MediaItem, type StreamingSource } from './data';
-import { nativeFetchJson, LIVETV_PREFIX, LIVETV_CATEGORY, ensureHanimeIndex, isAdultEnabled, pickAnimeHit } from './api';
+import { nativeFetchJson, nativePostJson, LIVETV_PREFIX, LIVETV_CATEGORY, ensureHanimeIndex, isAdultEnabled, pickAnimeHit } from './api';
 import { getHanimeSource } from './hanime';
 
 // ---------- constants ----------
@@ -195,7 +195,12 @@ export interface SourceTemplate {
   name: string;
   movieTemplate: string;
   tvTemplate: string;
-  /** For AniList anime, used instead of the TMDB route. Placeholders: {anilist}, {e}, {audio} (sub / dub). */
+  /**
+   * For AniList anime, used instead of the TMDB route. Placeholders (case-insensitive, any alias works):
+   *   AniList id  {anilist} {anilist_id}      MyAnimeList id  {mal} {MALid}
+   *   episode     {e} {episode} {number}      audio (sub / dub)  {audio} {subOrDub}
+   * A source whose template needs an id Pearl could not find is skipped (or uses its TMDB movie/tv route instead).
+   */
   animeTemplate?: string;
   sandbox?: string | false;
   /** Content-type pills shown next to the source in the links list (e.g. 'Movies', 'Anime'). */
@@ -351,11 +356,13 @@ export const TORRENT_SOURCE_TAGS = ['All'];
 // Default order = default selection order: VidRift (index 0), VidLink, VidSrc, then the rest in their existing order.
 // Pearl also ranks by name at display time (orderEmbedsByPreference in main.ts), so saved lists and the built-in
 // VidRift / VidSrc entries follow the same order.
+
 const DEFAULT_EMBED_SOURCES: EmbedSourceTemplate[] = [
   {
     name: 'VidRift',
     movieTemplate: 'https://embed.vidrift.net/embed/movie/{id}',
     tvTemplate: 'https://embed.vidrift.net/embed/tv/{id}/{s}/{e}',
+    animeTemplate: 'https://embed.vidrift.net/embed/anilist/{anilist_id}/{episode}',
     sandbox: false,
     tags: TAGS_FULL_COVERAGE,
   },
@@ -523,7 +530,7 @@ export async function getEmbedStreams(
   episode = 1
 ): Promise<StreamingSource[]> {
   if (item.streams.length > 0) return item.streams;
-  if (item.category === 'sports' || isLiveTv(item)) return [];
+  if (isLiveTv(item)) return [];
 
   const saved = getSavedSources();
   // A saved list replaces the defaults, so VidNest is added to it, or people with saved sources would never see it.
@@ -533,6 +540,10 @@ export async function getEmbedStreams(
       : saved.some((s) => /vidnest/i.test(s.name))
         ? saved
         : [...saved, ...DEFAULT_EMBED_SOURCES.filter((d) => d.name === 'VidNest')];
+  // A saved VidRift / VidLink entry predates the anime routes: let it use the built-in one (see withDefaultAnimeTemplates).
+const sourceList: SourceTemplate[] = item.isAdult === true
+  ? sources.map(({ animeTemplate, ...rest }) => rest)
+  : withDefaultAnimeTemplates(sources);
 
  // 1. AniList Anime cards -> Resolve to TMDB ID and build standard TV/Movie embed URLs
   if (item.id.startsWith('anilist-')) {
@@ -542,35 +553,61 @@ export async function getEmbedStreams(
     // is skipped; one with no flag, e.g. from older history, is still checked). Independent lookups: the hanime index
     // and the TMDB id both resolve at once.
     const wantHanime = isAdultEnabled() && item.isAdult !== false;
-    const [hanime, resolved] = await Promise.all([
+    const numericAnilistId = /^\d+$/.test(anilistId) ? anilistId : '';
+    // The MAL id is only looked up when a listed source actually has a {mal} / {MALid} route (VidLink).
+    const needsMal = sourceList.some((src) => src.animeTemplate && templateTokens(src.animeTemplate).has('mal'));
+    const [hanime, resolved, malId] = await Promise.all([
       wantHanime ? ensureHanimeIndex().then(() => getHanimeSource(item, season, episode)) : Promise.resolve(null),
-      resolveAnilistToTmdb(anilistId, item)
+      resolveAnilistToTmdb(anilistId, item),
+      needsMal && numericAnilistId ? resolveMalId(item, numericAnilistId) : Promise.resolve(null)
     ]);
 
     const extra = hanime ? [hanime] : [];
-    // Sources with their own AniList route work without a TMDB match; the others need one.
-    const usable = resolved ? sources : sources.filter((src) => src.animeTemplate);
     const audio = preferredAnimeAudio();
-
     const effectiveSeason = extractSeasonFromTitle(item.title || '', season);
 
-    const embeds: StreamingSource[] = usable.map((src, i): StreamingSource => {
-      const rawUrl = src.animeTemplate ?? (resolved!.mediaType === 'movie' ? src.movieTemplate : src.tvTemplate);
-      const url = rawUrl
-        .replace('{anilist}', encodeURIComponent(anilistId))
-        .replace('{audio}', audio)
-        .replace('{id}', encodeURIComponent(String(resolved?.tmdbId ?? '')))
-        .replace('{s}', String(effectiveSeason))
-        .replace('{e}', String(episode));
-
-      return {
+    // One URL per source, or none when the source can't be built from the ids we have (see buildAnimeEmbedUrl).
+    const ids: AnimeEmbedIds = {
+      anilistId: numericAnilistId,
+      malId: malId ?? '',
+      episode,
+      audio,
+      season: effectiveSeason,
+      tmdbId: resolved ? String(resolved.tmdbId) : '',
+      mediaType: resolved?.mediaType
+    };
+    const embeds: StreamingSource[] = [];
+    sourceList.forEach((src, i) => {
+      const animeUrl = buildAnimeRouteUrl(src, ids);
+      const url = animeUrl ?? buildTmdbRouteUrl(src, ids);
+      if (!url) {
+        // A source with no anime route that simply has no TMDB match is normal; only report a lost AniList / MAL id.
+        if (src.animeTemplate) log('anime source skipped (missing id):', src.name, item.id);
+        return;
+      }
+      embeds.push({
         id: `anime-tmdb-src-${i}`,
         label: `${src.name} • ${item.title} Ep ${episode}`,
         quality: '1080p',
         size: 'HLS Stream',
         seeders: 0,
         magnetOrURL: url
-      };
+      });
+
+      // Backup row: same provider through its TMDB route, only when the row above used the AniList route.
+      if (animeUrl && TMDB_BACKUP_HOSTS.includes(hostOfTemplate(src.movieTemplate))) {
+        const tmdbUrl = buildTmdbRouteUrl(src, ids);
+        if (tmdbUrl && tmdbUrl !== animeUrl) {
+          embeds.push({
+            id: `anime-tmdb-src-${i}-tmdb`,
+            label: `${src.name} (TMDB) • ${item.title} Ep ${episode}`,
+            quality: '1080p',
+            size: 'HLS Stream',
+            seeders: 0,
+            magnetOrURL: tmdbUrl
+          });
+        }
+      }
     });
 
     return [...embeds, ...extra];
@@ -581,7 +618,7 @@ export async function getEmbedStreams(
 
   const id = item.id.replace(/^tmdb-(?:(?:movie|tv)-)?/, ''); // also accepts a bare "tmdb-123"
 
-  return sources.map((src, i) => {
+  return sourceList.map((src, i) => {
     const rawUrl = item.category === 'movie' ? src.movieTemplate : src.tvTemplate;
     const url = rawUrl
       .replace('{id}', encodeURIComponent(id))
@@ -600,6 +637,188 @@ export async function getEmbedStreams(
 }
 
 
+
+// ---------- anime embed templates ----------
+// Every id a template can ask for. Aliases are matched case-insensitively with "_" / "-" ignored, so {anilist_id},
+// {AniListId} and {anilist} are the same token, and {MALid} is {mal}.
+type EmbedToken = 'anilist' | 'mal' | 'episode' | 'audio' | 'tmdb' | 'season';
+
+const EMBED_TOKEN_ALIASES: Record<string, EmbedToken> = {
+  anilist: 'anilist',
+  anilistid: 'anilist',
+  mal: 'mal',
+  malid: 'mal',
+  e: 'episode',
+  episode: 'episode',
+  number: 'episode',
+  audio: 'audio',
+  suborbub: 'audio', // placeholder spelled {subOrDub}
+  subordub: 'audio',
+  id: 'tmdb', // TMDB movie / tv route
+  tmdbid: 'tmdb',
+  s: 'season',
+  season: 'season'
+};
+
+const EMBED_TOKEN_RE = /\{([A-Za-z_-]+)\}/g;
+
+function tokenKind(name: string): EmbedToken | undefined {
+  return EMBED_TOKEN_ALIASES[name.toLowerCase().replace(/[_-]/g, '')];
+}
+
+function templateTokens(template: string): Set<EmbedToken> {
+  const found = new Set<EmbedToken>();
+  for (const m of template.matchAll(EMBED_TOKEN_RE)) {
+    const kind = tokenKind(m[1]);
+    if (kind) found.add(kind);
+  }
+  return found;
+}
+
+/**
+ * Fills every placeholder in `template`. Returns null when a placeholder needs a value that is missing or empty, so a
+ * caller never ends up with a URL like .../anime//1/sub. A placeholder Pearl does not know is left as written.
+ */
+function fillEmbedTemplate(template: string, values: Partial<Record<EmbedToken, string>>): string | null {
+  let missing = false;
+  const url = template.replace(EMBED_TOKEN_RE, (whole: string, name: string) => {
+    const kind = tokenKind(name);
+    if (!kind) return whole;
+    const value = values[kind];
+    if (value === undefined || value === '') {
+      missing = true;
+      return whole;
+    }
+    return encodeURIComponent(value);
+  });
+  return missing ? null : url;
+}
+
+interface AnimeEmbedIds {
+  anilistId: string; // '' when not numeric
+  malId: string; // '' when unknown
+  episode: number;
+  audio: 'sub' | 'dub';
+  season: number;
+  tmdbId: string; // '' when the TMDB lookup found nothing
+  mediaType?: 'tv' | 'movie';
+}
+
+function animeTemplateValues(ids: AnimeEmbedIds): Partial<Record<EmbedToken, string>> {
+  return {
+    anilist: ids.anilistId,
+    mal: ids.malId,
+    // Never an empty or non-numeric episode (VidLink: "number and type should not be empty").
+    episode: Number.isInteger(ids.episode) && ids.episode > 0 ? String(ids.episode) : '',
+    audio: ids.audio,
+    season: String(ids.season),
+    tmdb: ids.tmdbId
+  };
+}
+
+/** The source's own AniList / MAL route, or null when it has none or an id that route needs is missing. */
+function buildAnimeRouteUrl(src: SourceTemplate, ids: AnimeEmbedIds): string | null {
+  return src.animeTemplate ? fillEmbedTemplate(src.animeTemplate, animeTemplateValues(ids)) : null;
+}
+
+/** The source's normal movie / tv route using Pearl's TMDB match, or null when there is no match. */
+function buildTmdbRouteUrl(src: SourceTemplate, ids: AnimeEmbedIds): string | null {
+  if (!ids.tmdbId) return null;
+  const rawUrl = ids.mediaType === 'movie' ? src.movieTemplate : src.tvTemplate;
+  return rawUrl ? fillEmbedTemplate(rawUrl, animeTemplateValues(ids)) : null;
+}
+
+/**
+ * The embed URL for one source and one anime episode, or null to skip the source:
+ *  1. its animeTemplate (AniList / MAL route), when every id that template uses is known;
+ *  2. otherwise its normal movie / tv template, when the TMDB lookup matched;
+ *  3. otherwise null.
+ */
+
+/**
+ * function buildAnimeEmbedUrl(src: SourceTemplate, ids: AnimeEmbedIds): string | null {
+  return buildAnimeRouteUrl(src, ids) ?? buildTmdbRouteUrl(src, ids);
+  }
+\
+ */
+
+// VidRift's AniList route maps the AniList id to TMDB on its own server and shows "No TMDB mapping for AniList N yet"
+// for titles it has not mapped. Pearl cannot see inside the iframe, so for these hosts it also lists the TMDB route
+// (from Pearl's own title match) as a separate "<name> (TMDB)" row to pick when the AniList one fails.
+const TMDB_BACKUP_HOSTS = ['embed.vidrift.net', 'embed.vidrift.in'];
+
+function hostOfTemplate(template: string | undefined): string {
+  try {
+    return new URL(String(template ?? '').replace(/\{[^}]*\}/g, 'x')).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * A saved list replaces the defaults, so a VidRift / VidLink entry saved before the anime routes existed has no
+ * animeTemplate. Give it the built-in one, but only when it has the same name AND the same host as the default
+ * (a mirror or custom URL saved under that name keeps whatever it had).
+ */
+function withDefaultAnimeTemplates(list: SourceTemplate[]): SourceTemplate[] {
+  return list.map((src) => {
+    if (src.animeTemplate) return src;
+    const name = String(src.name ?? '').trim().toLowerCase();
+    const host = hostOfTemplate(src.movieTemplate);
+    const builtIn = DEFAULT_EMBED_SOURCES.find(
+      (d) => d.animeTemplate && d.name.toLowerCase() === name && host !== '' && hostOfTemplate(d.movieTemplate) === host
+    );
+    return builtIn ? { ...src, animeTemplate: builtIn.animeTemplate } : src;
+  });
+}
+
+// ---------- MyAnimeList id (for {mal} / {MALid} routes such as VidLink's) ----------
+const ANILIST_GRAPHQL = ['https:/', 'graphql.anilist.co'].join('/');
+const malIdCache = new Map<string, string | null>();
+const malIdInflight = new Map<string, Promise<string | null>>();
+
+function cleanMalId(value: unknown): string | null {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? String(n) : null;
+}
+
+/**
+ * Catalog items already carry `malId` (api.ts maps AniList's idMal onto it). Items saved before that field existed
+ * (older favorites / watch history) don't, so those are looked up once on AniList and remembered. Returns null when
+ * there is no MAL id or the lookup failed; only a definite AniList answer is cached, a failure is retried next time.
+ */
+async function resolveMalId(item: MediaItem, anilistId: string): Promise<string | null> {
+  const known = cleanMalId((item as MediaItem & { malId?: number | string }).malId);
+  if (known) return known;
+
+  if (malIdCache.has(anilistId)) return malIdCache.get(anilistId) ?? null;
+  const existing = malIdInflight.get(anilistId);
+  if (existing) return existing;
+
+  const task = (async (): Promise<string | null> => {
+    try {
+      const json = await withTimeout(
+        nativePostJson(ANILIST_GRAPHQL, {
+          query: 'query ($id: Int) { Media(id: $id, type: ANIME) { idMal } }',
+          variables: { id: Number(anilistId) }
+        }),
+        4500
+      );
+      const media = json?.data?.Media;
+      if (!media) return null; // error response: don't cache
+      const mal = cleanMalId(media.idMal);
+      malIdCache.set(anilistId, mal);
+      return mal;
+    } catch {
+      return null;
+    } finally {
+      malIdInflight.delete(anilistId);
+    }
+  })();
+
+  malIdInflight.set(anilistId, task);
+  return task;
+}
 
 // ---------- helpers ----------
 /** The "Default Audio/Subs mode" setting, for routes that carry the choice in the URL. "All" means sub. */
@@ -1075,7 +1294,6 @@ function parseStreams(rawStreams: any[], item: MediaItem, season = 1, episode = 
 - Uses debrid (direct HTTP links) when configured via setDebridConfig(), otherwise magnets.
 - Sources: Torrentio, plus Comet (setCometUrl) and MediaFusion (setMediaFusionUrl) when configured.
 - Live TV channels (see fetchLiveTvChannels in api.ts) resolve through MediaFusion only.
-- Sports are not supported yet (Torrentio has no sports catalog) and return [].
 - Call this early (e.g. when the details page opens) so the cache makes playback instant.
  */
 export async function getOutOfBoxStreams(
@@ -1085,7 +1303,6 @@ export async function getOutOfBoxStreams(
 ): Promise<StreamingSource[]> {
   if (item.streams.length > 0) return item.streams;
   if (isLiveTv(item)) return getLiveTvStreams(item);
-  if (item.category === 'sports') return [];
 
   try {
     const isAnime = item.id.startsWith('anilist-') || (item.category as string) === 'anime';
