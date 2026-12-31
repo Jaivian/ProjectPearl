@@ -1212,13 +1212,17 @@ let lastDragX = 0;
 let dragVelocity = 0;
 let inertiaRaf = 0;
 
+
+
 carouselsContainer.addEventListener('mousedown', (e) => {
   if (e.button !== 0) return;
   cancelAnimationFrame(inertiaRaf);
 
   let el = e.target as HTMLElement | null;
   while (el && el !== carouselsContainer) {
-    if (el.scrollWidth > el.clientWidth + 4) {
+    const overflowX = getComputedStyle(el).overflowX;
+// Only real scrollers: a hovered card also overflows (zoomed poster), but it is overflow: hidden.
+    if ((overflowX === 'auto' || overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 4) {
       activeDragTrack = el;
       break;
     }

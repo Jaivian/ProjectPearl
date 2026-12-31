@@ -24,6 +24,9 @@ public static class UpdateService
     public const string RepoOwner = "Jaivian";
     public const string RepoName = "ProjectPearl";
 
+    // Written by the installer: the SHA-256 of the PearlSetup.exe it was installed from.
+    private const string InstallerHashFile = "installer.sha256";
+
     private static readonly string CurrentVersion = ResolveCurrentVersion();
     private static readonly HttpClient Http = CreateHttpClient();
 
@@ -83,6 +86,7 @@ public static class UpdateService
                 : string.Empty;
 
             string downloadUrl = string.Empty;
+            string latestHash = string.Empty;
             if (root.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == JsonValueKind.Array)
             {
                 foreach (var asset in assetsProp.EnumerateArray())
@@ -97,18 +101,21 @@ public static class UpdateService
                     if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(url))
                     {
                         downloadUrl = url;
+                        latestHash = asset.TryGetProperty("digest", out var digestProp)
+                            ? (digestProp.GetString() ?? string.Empty)
+                            : string.Empty;
                         break;
                     }
                 }
             }
 
             string effectiveLatest = string.IsNullOrWhiteSpace(latestVersion) ? CurrentVersion : latestVersion;
-            bool isNewer = IsVersionNewer(effectiveLatest, CurrentVersion) && !string.IsNullOrWhiteSpace(downloadUrl);
+            var (available, label) = Evaluate(effectiveLatest, latestHash, CurrentVersion, ReadInstalledHash());
 
             return new UpdateCheckResult(
-                Available: isNewer,
+                Available: available && !string.IsNullOrWhiteSpace(downloadUrl),
                 CurrentVersion: CurrentVersion,
-                LatestVersion: effectiveLatest,
+                LatestVersion: label,
                 ReleaseNotes: notes,
                 DownloadUrl: downloadUrl
             );
@@ -125,6 +132,37 @@ public static class UpdateService
             );
         }
     }
+
+    private static string ReadInstalledHash()
+    {
+        try
+        {
+            return File.ReadAllText(Path.Combine(AppContext.BaseDirectory, InstallerHashFile));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return string.Empty; // dev run or older install: compare versions only
+        }
+    }
+
+    // Newer version, or the same version with a different installer. The label differs for each hotfix so the front
+    // end's "already tried this version" check does not skip it.
+    internal static (bool Available, string Label) Evaluate(string latest, string latestHash, string current, string installedHash)
+    {
+        if (IsVersionNewer(latest, current)) return (true, latest);
+
+        string remote = NormalizeHash(latestHash);
+        string local = NormalizeHash(installedHash);
+        bool isHotfix = remote.Length == 64 && local.Length == 64 && remote != local
+            && Version.TryParse(NormalizeVersion(latest), out var l)
+            && Version.TryParse(NormalizeVersion(current), out var c)
+            && l == c;
+
+        return isHotfix ? (true, $"{latest} (hotfix {remote[..6]})") : (false, latest);
+    }
+
+    private static string NormalizeHash(string hash) =>
+        (hash ?? string.Empty).Trim().ToLowerInvariant().Replace("sha256:", string.Empty);
 
     public static async Task DownloadAndInstallAsync(
         string downloadUrl,
