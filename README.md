@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🫧 PEARL
+<img src="https://pearlmedia.pages.dev/pearl-pfp.png" alt="Pearl Logo" width="140" />
+
+# PEARL
 
 ### A sleek, living-room-ready media experience
 
@@ -10,11 +12,9 @@
 
 <br>
 
-[![Visit Pearl Media](https://img.shields.io/badge/✨_Visit_Pearl_Media-8B5CF6?style=for-the-badge)](https://pearlmedia.pages.dev/)
+[![Visit Pearl Media](https://img.shields.io/badge/Visit_Pearl_Media-8B5CF6?style=for-the-badge)](https://pearlmedia.pages.dev/)
 
-[**🌐 Official Website**](https://pearlmedia.pages.dev/) · [**⬇️ Download Pearl**](https://pearlmedia.pages.dev/#downloads) · [**💜 About**](https://pearlmedia.pages.dev/about.html) · [**📋 Releases**](https://github.com/Jaivian/ProjectPearl/releases)
-
-<br>
+[**Website**](https://pearlmedia.pages.dev/) · [**Download**](https://pearlmedia.pages.dev/#downloads) · [**About**](https://pearlmedia.pages.dev/about.html) · [**Releases**](https://github.com/Jaivian/ProjectPearl/releases)
 
 *Streaming, stripped of clutter.*
 
